@@ -607,7 +607,7 @@ wheels = [
 
 [[package]]
 name = "factur-x"
-version = "7.7"
+version = "7.10"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "iso4217" },
@@ -616,9 +616,9 @@ dependencies = [
     { name = "python-stdnum" },
     { name = "requests" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/11/7f/b7a760045cb2cfe0b2c62544b345622a23897d21536ceb721ad3fb79dce3/factur_x-7.7.tar.gz", hash = "sha256:242ba2944d17d6f099affac209c649ee2f3885fbd2329f3597c620e48e4b7013", size = 1149128, upload-time = "2026-10-14T21:59:02.871Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/1a/41/2ae03755a34c03e674d3d556f685f293a54c1df818391e0ed96a4580d57d/factur_x-7.10.tar.gz", hash = "sha256:e109f80cb96de1f0fee34a3e2b835e43b7116bcdd4b572bb0851f1e6f4244c63", size = 1152133, upload-time = "2026-11-19T16:42:44.656Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/8d/58/893562e1bac4e0aa64a416fedf57ee4673820dce50824d7720027d62ba51/factur_x-7.7-py3-none-any.whl", hash = "sha256:45829801f14fefc5d617de4f42d0ba0ab0c624971f109c750811e8eae205291b", size = 934082, upload-time = "2026-10-14T21:59:01.219Z" },
+    { url = "https://files.pythonhosted.org/packages/20/16/0f86704c7f02944a7044c3d421d38c530794348c4ac78a0b4df52ae017bb/factur_x-7.10-py3-none-any.whl", hash = "sha256:ed54ecdc62457e0da5fe507783042558921ff55917e3f99ce0a514490e9cd949", size = 936321, upload-time = "2026-11-19T16:42:43.049Z" },
 ]
 
 [[package]]
