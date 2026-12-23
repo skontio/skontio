@@ -24,7 +24,9 @@ jobs:
       - name: Known vulnerabilities in runtime dependencies
         run: |
           uv export --frozen --no-dev --no-hashes --no-emit-project > requirements-audit.txt
-          uvx pip-audit --strict --progress-spinner off -r requirements-audit.txt
+          # CVE-2026-137940 (Pillow ImageMath division): no fixed release yet, ImageMath is used neither by us
+          # nor by WeasyPrint. Remove the exception once Pillow ships a fix.
+          uvx pip-audit --strict --progress-spinner off -r requirements-audit.txt --ignore-vuln CVE-2026-137940
 
   # Passwords, tokens, private keys and the maintainer's private address anywhere in the Git history
   # (rules: .gitleaks.toml). The pinned image is run directly: the GitHub action needs a licence for organisations.
