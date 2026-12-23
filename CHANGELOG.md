@@ -4,6 +4,8 @@
 
 ### Neu
 
+- **Projekte und Zeiterfassung**: Uhr starten und stoppen oder Zeiten nachtragen, je Projekt Stundensatz, Rundung
+  und Budget, und aus den offenen Zeiten einen Rechnungsentwurf erstellen. Neue Migration (`projects` 0001).
 - **MCP: wiederkehrende Rechnungen und Ausgaben** auflisten, anlegen, ändern und pausieren (neue Berechtigungen
   `recurring:read` und `recurring:write`). Automatischer Versand lässt sich so nicht einschalten; Serien, die schon
   automatisch versenden, können nur pausiert werden.

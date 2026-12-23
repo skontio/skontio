@@ -1,0 +1,10 @@
+{% extends "web/base.html" %}
+{% block title %}{% if project %}{{ project.name }} bearbeiten{% else %}Neues Projekt{% endif %}{% endblock %}
+{% block content %}
+<div class="heading"><h1>{% if project %}{{ project.name }} bearbeiten{% else %}Neues Projekt{% endif %}</h1></div>
+<form method="post" class="card form grid2">
+  {% csrf_token %}
+  {% include "web/_fields.html" %}
+  <div class="full actions"><button type="submit">Speichern</button> <a href="/projekte/">Abbrechen</a></div>
+</form>
+{% endblock %}

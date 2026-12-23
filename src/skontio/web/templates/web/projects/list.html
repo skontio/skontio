@@ -1,0 +1,15 @@
+{% extends "web/base.html" %}
+{% block title %}Projekte{% endblock %}
+{% block content %}
+<div class="heading"><h1>Projekte</h1><a class="button" href="/projekte/neu/">Neues Projekt</a></div>
+{% if running %}<p role="status">Die Uhr läuft: <a href="/projekte/{{ running.project_id }}/">{{ running.project.name }} – {{ running.description }}</a></p>{% endif %}
+<div class="table-scroll"><table class="list">
+  <thead><tr><th>Projekt</th><th>Kunde</th><th class="num">Offene Stunden</th></tr></thead>
+  <tbody>{% for project, open_hours in rows %}
+    <tr><td><a href="/projekte/{{ project.pk }}/">{{ project.name }}</a>{% if project.closed %} <span class="muted">(abgeschlossen)</span>{% endif %}</td>
+      <td>{{ project.customer.name }}</td><td class="num">{{ open_hours|floatformat:"2g" }}</td></tr>
+  {% empty %}
+    <tr><td colspan="3" class="muted">Noch keine Projekte.</td></tr>
+  {% endfor %}</tbody>
+</table></div>
+{% endblock %}
