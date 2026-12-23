@@ -1,6 +1,9 @@
 # Änderungen
 
-## Unveröffentlicht
+## 0.8.1 – 2026-12-23
+
+Vorschau für Rundnachrichten und ein Protokoll für ausgehende Mails. Update wie gewohnt per Image-Tag `0.8`, ohne
+Migration.
 
 ### Neu
 
