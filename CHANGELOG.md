@@ -4,6 +4,9 @@
 
 ### Neu
 
+- **MCP: wiederkehrende Rechnungen und Ausgaben** auflisten, anlegen, ändern und pausieren (neue Berechtigungen
+  `recurring:read` und `recurring:write`). Automatischer Versand lässt sich so nicht einschalten; Serien, die schon
+  automatisch versenden, können nur pausiert werden.
 - **Rundnachricht**: Eine E-Mail an ausgewählte oder alle Kunden. Jeder bekommt eine eigene Mail mit Anrede
   (`{name}`) und dem Logo der Standardvorlage, verschickt vom Worker; mit Testmail, Rückfrage vor dem Senden und
   Versandstand je Empfänger. Anhänge, eine eigene HTML-Datei als
