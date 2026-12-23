@@ -4,8 +4,8 @@
 
 ### Neu
 
-- **Lieferanten ausgeblendet, solange es keine gibt**: Menü und Liste heißen dann „Kunden“, ohne Filter und Knopf.
-  Ein Kontakt mit der Rolle „Lieferant“ blendet alles wieder ein.
+- **Lieferanten ausblendbar**: Unter Einstellungen → Oberfläche lässt sich „Lieferanten anzeigen“ abschalten
+  (Voreinstellung: an). Menü und Liste heißen dann „Kunden“. Neue Migration (`core`).
 - **Zeiterfassung**: Zeiten pro Kunde mit Datum, Uhrzeit, Tätigkeit und Tags buchen und aus den offenen Einträgen
   mit deinem Stundensatz einen Rechnungsentwurf erstellen. Neue Migration (`timetracking` 0001).
 - **MCP: wiederkehrende Rechnungen und Ausgaben** auflisten, anlegen, ändern und pausieren (neue Berechtigungen

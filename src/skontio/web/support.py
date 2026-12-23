@@ -11,8 +11,6 @@ from django.shortcuts import redirect, render
 from skontio import __version__
 from skontio.accounts.roles import drafts_only
 from skontio.core.models import Company, UiTheme
-from skontio.crm.models import Customer
-from skontio.crm.services import SUPPLIER_ROLES
 
 
 def current_company() -> Company | None:
@@ -43,9 +41,9 @@ def roles(request) -> dict:
     # the version is shown to signed-in users only, so strangers cannot read it off the login page
     context = {"can_finalize": signed_in and not drafts_only(user), "skontio_version": __version__ if signed_in else ""}
     # the interface look is a company setting; the login pages follow it too
-    # without any supplier the address book is just "Kunden"
-    context["has_suppliers"] = signed_in and Customer.objects.filter(role__in=SUPPLIER_ROLES).exists()
-    context["ui_modern"] = Company.objects.order_by("pk").values_list("ui_theme", flat=True).first() == UiTheme.MODERN
+    look = Company.objects.order_by("pk").values_list("ui_theme", "show_suppliers").first()
+    theme, context["show_suppliers"] = look or (UiTheme.STANDARD, True)
+    context["ui_modern"] = theme == UiTheme.MODERN
     return context
 
 

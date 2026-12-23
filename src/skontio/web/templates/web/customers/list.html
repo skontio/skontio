@@ -1,14 +1,14 @@
 {% extends "web/base.html" %}
 {% block title %}Kunden{% endblock %}
 {% block content %}
-<div class="heading"><h1>{% if has_suppliers %}Kontakte{% else %}Kunden{% endif %}</h1><a class="button" href="/kunden/neu/">Neuer Kunde</a>{% if has_suppliers %}
+<div class="heading"><h1>{% if show_suppliers %}Kontakte{% else %}Kunden{% endif %}</h1><a class="button" href="/kunden/neu/">Neuer Kunde</a>{% if show_suppliers %}
   <a class="button secondary" href="/kunden/neu/?rolle=lieferant">Neuer Lieferant</a>{% endif %}
   <a class="button secondary" href="/kunden/export.csv">Als CSV</a>{% if can_finalize %}
   <a class="button secondary" href="/kunden/import/">Importieren</a>{% endif %}</div>
-{% if has_suppliers %}<nav class="filters" aria-label="Rolle"><a href="/kunden/"{% if not role %} aria-current="page"{% endif %}>Alle</a>
+{% if show_suppliers %}<nav class="filters" aria-label="Rolle"><a href="/kunden/"{% if not role %} aria-current="page"{% endif %}>Alle</a>
   <a href="/kunden/?rolle=kunden"{% if role == "kunden" %} aria-current="page"{% endif %}>Kunden</a>
   <a href="/kunden/?rolle=lieferanten"{% if role == "lieferanten" %} aria-current="page"{% endif %}>Lieferanten</a></nav>{% endif %}
-<input type="search" name="q" value="{{ q }}" placeholder="Suchen nach Name, Nummer, Ort, E-Mail" aria-label="{% if has_suppliers %}Kontakte{% else %}Kunden{% endif %} suchen"
+<input type="search" name="q" value="{{ q }}" placeholder="Suchen nach Name, Nummer, Ort, E-Mail" aria-label="{% if show_suppliers %}Kontakte{% else %}Kunden{% endif %} suchen"
        hx-get="/kunden/{% if role %}?rolle={{ role }}{% endif %}" hx-include="this" hx-trigger="input changed delay:250ms, search" hx-target="#rows" hx-push-url="true">
 <div class="table-scroll"><table class="list">
   <thead><tr><th>Nr.</th><th>Name</th><th class="hide-small">Ort</th><th class="hide-small">E-Mail</th></tr></thead>

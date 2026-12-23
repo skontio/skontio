@@ -88,6 +88,8 @@ class Company(models.Model):
     auto_match_payments = models.BooleanField("Zahlungseingänge automatisch zuordnen", default=False)
     # Look of the web interface (not of the PDFs): "standard" keeps the classic look, "modern" loads web/modern.css
     ui_theme = models.CharField("Oberfläche", max_length=10, choices=UiTheme.choices, default=UiTheme.STANDARD)
+    # off: the address book is just "Kunden" – nothing is deleted, the role field still offers "Lieferant"
+    show_suppliers = models.BooleanField("Lieferanten anzeigen", default=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
