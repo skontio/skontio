@@ -8,7 +8,7 @@ from skontio.web import dunning_views as dunning
 from skontio.web import expense_views as expenses
 from skontio.web import inbox_views as inbox
 from skontio.web import income_views as income
-from skontio.web import onboarding_views, outbox_views, project_views, pwa, search_views, theme, views
+from skontio.web import onboarding_views, outbox_views, pwa, search_views, theme, time_views, views
 from skontio.web import recurring_views as recurring
 from skontio.web import transfer_views as transfer
 
@@ -104,11 +104,9 @@ urlpatterns = [
     path("rundnachrichten/<int:pk>/bearbeiten/", broadcast.broadcast_edit, name="broadcast_edit"),
     path("rundnachrichten/<int:pk>/datei/<int:file_pk>/", broadcast.broadcast_file, name="broadcast_file"),
     path("rundnachrichten/<int:pk>/", broadcast.broadcast_detail, name="broadcast_detail"),
-    path("projekte/", project_views.project_list, name="project_list"),
-    path("projekte/neu/", project_views.project_form, name="project_new"),
-    path("projekte/<int:pk>/", project_views.project_detail, name="project_detail"),
-    path("projekte/<int:pk>/bearbeiten/", project_views.project_form, name="project_edit"),
-    path("zeiten/<int:pk>/", project_views.entry_change, name="entry_change"),
+    path("zeiten/", time_views.time_overview, name="time_overview"),
+    path("zeiten/kunde/<int:pk>/", time_views.time_customer, name="time_customer"),
+    path("zeiten/<int:pk>/", time_views.time_entry_change, name="time_entry_change"),
     path("", views.dashboard, name="dashboard"),
     path("einrichtung/", views.setup, name="setup"),
     path("einrichtung/assistent/", onboarding_views.overview, name="onboarding"),

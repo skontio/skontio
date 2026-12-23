@@ -122,7 +122,7 @@ INSTALLED_APPS = [
     "skontio.banking",
     "skontio.accounting",
     "skontio.assistant",
-    "skontio.projects",
+    "skontio.timetracking",
 ]
 
 MIDDLEWARE = [

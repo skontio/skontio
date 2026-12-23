@@ -1,0 +1,28 @@
+{% extends "web/base.html" %}
+{% block title %}Zeiten {{ customer.name }}{% endblock %}
+{% block content %}
+<div class="heading"><h1>Zeiten: {{ customer.name }}</h1><a class="button secondary" href="/zeiten/">Zurück</a>
+  <p class="sub">Offen {{ open_hours|floatformat:"2g" }} h{% if open_net is not None %} = {{ open_net|floatformat:"2g" }} € netto{% else %} – noch kein Stundensatz gespeichert{% endif %}{% if tag %} · nur Tag „{{ tag }}“ (<a href="/zeiten/kunde/{{ customer.pk }}/">alle zeigen</a>){% endif %}</p></div>
+<details class="card"><summary><h2>Zeit buchen</h2></summary>
+  <form method="post" class="form grid2">{% csrf_token %}{% include "web/times/_entry_fields.html" %}</form>
+</details>
+<form id="bill" method="post">{% csrf_token %}</form>
+<div class="table-scroll"><table class="list">
+  <thead><tr><th>Abrechnen</th><th>Zeitpunkt</th><th>Was wurde getan</th><th class="num">Minuten</th><th class="num">Abrechenbar (h)</th><th>Stand</th></tr></thead>
+  <tbody>{% for entry, billed, can_release in rows %}
+    <tr>
+      <td>{% if not entry.document %}<input form="bill" type="checkbox" name="eintrag" value="{{ entry.pk }}" checked aria-label="{{ entry.description }} abrechnen">{% endif %}</td>
+      <td>{{ entry.started_at|date:"d.m.Y H:i" }}</td>
+      <td>{{ entry.description }}{% if entry.tags %}<br>{% for t in entry.tags %}<a class="badge" href="?tag={{ t|urlencode }}">{{ t }}</a> {% endfor %}{% endif %}</td>
+      <td class="num">{{ entry.minutes }}</td><td class="num">{{ billed|floatformat:"2g" }}</td>
+      <td>{% if entry.document %}<a href="/dokumente/{{ entry.document.pk }}/">{{ entry.document.number|default:"Entwurf" }}</a>{% else %}offen{% endif %}
+        {% if can_release or not entry.document %}<form method="post" action="/zeiten/{{ entry.pk }}/">{% csrf_token %}
+          {% if entry.document %}<button type="submit" class="link" name="aktion" value="freigeben">Wieder offen</button>
+          {% else %}<button type="submit" class="link" name="aktion" value="loeschen">Löschen</button>{% endif %}</form>{% endif %}</td>
+    </tr>
+  {% empty %}
+    <tr><td colspan="6" class="muted">Noch keine Zeiten gebucht.</td></tr>
+  {% endfor %}</tbody>
+</table></div>
+<button form="bill" type="submit" name="aktion" value="abrechnen">Rechnungsentwurf erstellen</button>
+{% endblock %}
