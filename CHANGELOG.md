@@ -4,6 +4,8 @@
 
 ### Neu
 
+- **Mail-Protokoll**: Jeder Versand und jeder Fehler steht im Container-Log (Adressen gekürzt, ohne Betreff und
+  Inhalt).
 - **Rundnachricht mit Vorschau**: Vor dem Senden zeigt die Seite die E-Mail so, wie sie verschickt wird, auch bei
   eigenen HTML-Dateien.
 

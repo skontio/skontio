@@ -25,6 +25,7 @@ from skontio.crm.activities import log_activity
 from skontio.crm.models import Activity, Customer
 from skontio.crm.services import CUSTOMER_ROLES
 from skontio.documents.layouts import default_template
+from skontio.mail import logged
 from skontio.mail.models import Broadcast, BroadcastAttachment, BroadcastRecipient
 from skontio.mail.services import MAX_MAIL_BYTES, MailError, smtp_configured
 
@@ -240,7 +241,7 @@ def send_test(draft: Broadcast, *, email: str) -> None:
     if not email:
         raise MailError("Für die Testmail fehlt eine E-Mail-Adresse (in deinem Konto oder der Firma).")
     try:
-        build_message(draft, name=PREVIEW_NAME, email=email, test=True).send()
+        logged.send(build_message(draft, name=PREVIEW_NAME, email=email, test=True), kind=f"Testmail {draft.pk}")
     except (OSError, smtplib.SMTPException) as exc:
         raise MailError(f"Testmail fehlgeschlagen: {exc}") from exc
 
@@ -248,7 +249,8 @@ def send_test(draft: Broadcast, *, email: str) -> None:
 def queue(draft: Broadcast) -> None:
     """Release a draft to the worker – only once, even if the button is pressed twice."""
     _require_smtp()
-    Broadcast.objects.filter(pk=draft.pk, queued_at__isnull=True).update(queued_at=timezone.now())
+    if Broadcast.objects.filter(pk=draft.pk, queued_at__isnull=True).update(queued_at=timezone.now()):
+        logged.log.info("Rundnachricht %s freigegeben: %s Empfänger", draft.pk, draft.recipients.count())
 
 
 def send_pending(limit: int = BATCH) -> int:
@@ -266,7 +268,10 @@ def send_pending(limit: int = BATCH) -> int:
         recipient = BroadcastRecipient.objects.select_related("broadcast__company", "customer").get(pk=pk)
         broadcast = recipient.broadcast
         try:
-            build_message(broadcast, name=recipient.name, email=recipient.email).send()
+            logged.send(
+                build_message(broadcast, name=recipient.name, email=recipient.email),
+                kind=f"Rundnachricht {broadcast.pk}",
+            )
         except Exception as exc:  # noqa: BLE001 – one bad address must not stop the others
             recipient.status, recipient.error = BroadcastRecipient.Status.FAILED, f"{type(exc).__name__}: {exc}"[:2000]
         else:

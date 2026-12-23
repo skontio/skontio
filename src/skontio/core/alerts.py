@@ -10,6 +10,8 @@ from django.contrib.auth import get_user_model
 from django.core.mail import EmailMessage
 from django.utils import timezone
 
+from skontio.mail import logged
+
 log = logging.getLogger("skontio.alerts")
 
 
@@ -32,9 +34,10 @@ def notify_admins(subject: str, lines: list[str]) -> bool:
         "Weitere Einzelheiten: Änderungsprotokoll in Skontio und `skontio doctor worker`.",
     ]
     try:
-        EmailMessage(
+        message = EmailMessage(
             f"Skontio: {subject}", "\n".join(body), from_email=settings.DEFAULT_FROM_EMAIL, to=recipients
-        ).send()
+        )
+        logged.send(message, kind="Meldung an Admins")
     except Exception:  # noqa: BLE001 – the problem is logged and recorded; mail is only the extra signal
         log.exception("Meldung an die Admins konnte nicht verschickt werden: %s", subject)
         return False
