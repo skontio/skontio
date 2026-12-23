@@ -15,6 +15,11 @@ Migrationen (`core` 0011, `timetracking` 0001), das automatische Backup vor dem 
 - **Lieferanten ausblendbar**: Unter Einstellungen → Oberfläche lässt sich „Lieferanten anzeigen“ abschalten
   (Voreinstellung: an). Menü und Liste heißen dann „Kunden“.
 
+### Behoben
+
+- Unsichtbare Steuerzeichen aus eingefügtem Text werden entfernt; sie konnten das Festschreiben einer Rechnung
+  verhindern.
+
 ## 0.7.0 – 2026-12-23
 
 Skontio verschickt jetzt Rundnachrichten an Kunden, und mehrere Sicherheitslücken in Abhängigkeiten sind behoben –

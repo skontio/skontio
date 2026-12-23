@@ -17,6 +17,7 @@ from django.db.models import F, Max, Sum
 from django.utils import timezone
 
 from skontio.catalog.models import Item, Unit
+from skontio.core.text import xml_safe
 from skontio.documents import groups as line_groups
 from skontio.documents.labor import LaborCosts
 from skontio.documents.labor import compute as compute_labor
@@ -189,6 +190,7 @@ def add_line(
     """``gross_unit_price`` instead of ``unit_price``: the net price is derived so the line's gross
     amount comes out as entered (or as close as the rate allows, see ``gross_check``)."""
     _require_draft(document)
+    text, description = xml_safe(text), xml_safe(description)
     if (unit_price is None) == (gross_unit_price is None):
         raise DocumentError("Bitte entweder einen Netto- oder einen Bruttopreis angeben")
     if gross_unit_price is not None:
@@ -288,6 +290,7 @@ def update_line(
     """Change a line of a draft in place (same checks as ``add_line``); the tax treatment stays.
     A changed ``group`` moves the line behind its new group (or to the end)."""
     _require_draft(line.document)
+    text = xml_safe(text)
     if not text.strip():
         raise DocumentError("Eine Position braucht eine Bezeichnung")
     if quantity < 0 or unit_price < 0:
@@ -396,6 +399,11 @@ def _mark_ai_touched(document: Document) -> None:
 def replace_lines(document: Document, lines: list[dict], *, origin: Document.Origin = Document.Origin.UI) -> None:
     """Replace all positions at once (``add_line`` / ``add_line_from_item`` arguments per entry)."""
     _require_draft(document)
+    # billed time hangs on single lines; rewriting them all would free hours that the new lines may still charge
+    if document.time_entries.exists():
+        raise DocumentError(
+            "Dieser Entwurf stammt aus der Zeiterfassung – Positionen einzeln ändern oder den Entwurf löschen"
+        )
     with transaction.atomic():
         document.lines.all().delete()
         for line in lines:

@@ -11,15 +11,17 @@ import datetime as dt
 from decimal import Decimal
 from typing import Annotated
 
+from django.utils import timezone
 from pydantic import Field, model_validator
 
 from skontio.audit.services import record
 from skontio.catalog.models import Item
+from skontio.core.models import Company
 from skontio.documents.models import Document
 from skontio.expenses.models import Expense, RecurringExpense
 from skontio.expenses.recurring import next_due
 from skontio.recurring.models import RecurringInvoice, RecurringLine
-from skontio.recurring.services import RecurringError, create_from_invoice, next_issue_date
+from skontio.recurring.services import RecurringError, add_months, create_from_invoice, next_issue_date
 from skontio.tools.customers import find_customer
 from skontio.tools.drafts import MAX_LINES, LineInput, _line_args
 from skontio.tools.inputs import CustomerNumber, DocumentNumber, Input, Name, Text
@@ -43,6 +45,18 @@ class IdInput(Input):
 def _check_interval(value: int | None) -> None:
     if value is not None and value not in RecurringInvoice.Interval.values:
         raise ToolError("Rhythmus in Monaten: 1, 3, 6 oder 12")
+
+
+def _serialize(ctx) -> None:
+    """One change at a time per company: otherwise parallel calls all pass the duplicate check."""
+    Company.objects.select_for_update().get(pk=ctx.company.pk)
+
+
+def _check_start(start: dt.date | None) -> None:
+    """A start long ago would make the worker catch up with one draft per period."""
+    today = timezone.localdate()
+    if start is not None and not -366 <= (start - today).days <= 5 * 366:
+        raise ToolError("Der Beginn darf höchstens ein Jahr zurück und fünf Jahre voraus liegen")
 
 
 # --- invoices ---------------------------------------------------------------------------------
@@ -134,6 +148,9 @@ class InvoiceCreate(Input):
     @model_validator(mode="after")
     def one_source(self):
         own = self.customer_number is not None and self.lines is not None
+        extra = (self.customer_number, self.lines, self.intro_text or None, self.closing_text or None)
+        if self.from_invoice_number is not None and any(v is not None for v in extra):
+            raise ValueError("Mit from_invoice_number kommen Kunde, Positionen und Texte aus der Rechnung")
         if (self.from_invoice_number is not None) == own:
             raise ValueError("Entweder from_invoice_number oder customer_number mit lines angeben")
         if self.end_date and self.end_date < self.start_date:
@@ -151,7 +168,9 @@ class InvoiceCreate(Input):
 def recurring_invoice_create(ctx, args: InvoiceCreate) -> Out:
     """Legt eine wiederkehrende Rechnung an. Sie erzeugt je Zeitraum nur einen Entwurf; automatischer Versand
     lässt sich nur in der Oberfläche einschalten. Bei gleichem Kunden und Namen wird nichts doppelt angelegt."""
+    _serialize(ctx)
     _check_interval(args.interval_months)
+    _check_start(args.start_date)
     if args.from_invoice_number:
         invoice = Document.objects.filter(company=ctx.company, number=args.from_invoice_number).first()
         if invoice is None:
@@ -218,7 +237,12 @@ def recurring_invoice_update(ctx, args: InvoiceUpdate) -> Out:
     """Ändert nur die angegebenen Felder; lines ersetzt alle Positionen, active=false pausiert. Serien mit
     automatischem Versand lassen sich hier nur pausieren. Rhythmus, Beginn und Vorauszahlung sind fest, sobald
     der erste Zeitraum angelegt ist."""
+    _serialize(ctx)
     series = _invoice_series(ctx, args.series_id)
+    others = RecurringInvoice.objects.filter(company=ctx.company, customer=series.customer).exclude(pk=series.pk)
+    if args.name and others.filter(name__iexact=args.name).exists():
+        raise ToolError("Für diesen Kunden gibt es schon eine Serie mit diesem Namen")
+    _check_start(args.start_date)
     changes = args.model_dump(exclude={"series_id", "remove_end_date"}, exclude_none=True)
     if args.remove_end_date:
         changes["end_date"] = None
@@ -297,7 +321,9 @@ class ExpenseCreate(Input):
 )
 def recurring_expense_create(ctx, args: ExpenseCreate) -> Out:
     """Legt eine wiederkehrende Ausgabe an. Sie schlägt je Termin eine Ausgabe vor; gebucht wird in der Oberfläche."""
+    _serialize(ctx)
     _check_interval(args.interval_months)
+    _check_start(args.start_date)
     if args.end_date and args.end_date < args.start_date:
         raise ToolError("Das Ende liegt vor dem Beginn")
     if RecurringExpense.objects.filter(company=ctx.company, name__iexact=args.name).exists():
@@ -336,6 +362,7 @@ class ExpenseUpdate(IdInput):
 def recurring_expense_update(ctx, args: ExpenseUpdate) -> Out:
     """Ändert nur die angegebenen Felder; active=false pausiert. Rhythmus und erster Termin sind fest, sobald ein
     Termin übernommen oder übersprungen wurde."""
+    _serialize(ctx)
     series = RecurringExpense.objects.filter(company=ctx.company, pk=args.series_id).first()
     if series is None:
         raise ToolError("Serie nicht gefunden – recurring_expense_list liefert gültige series_id")
@@ -343,6 +370,12 @@ def recurring_expense_update(ctx, args: ExpenseUpdate) -> Out:
     if args.remove_end_date:
         changes["end_date"] = None
     _check_interval(args.interval_months)
+    _check_start(args.start_date)
+    others = RecurringExpense.objects.filter(company=ctx.company).exclude(pk=series.pk)
+    if args.name and others.filter(name__iexact=args.name).exists():
+        raise ToolError("Es gibt schon eine wiederkehrende Ausgabe mit diesem Namen")
+    if series.done and args.end_date and args.end_date < add_months(series.start_date, series.done * series.interval):
+        raise ToolError("Das Ende liegt vor dem nächsten offenen Termin – zum Beenden active=false setzen")
     if series.done and {"interval_months", "start_date"} & changes.keys():
         raise ToolError("Rhythmus und erster Termin lassen sich nach dem ersten Termin nicht mehr ändern")
     if "interval_months" in changes:

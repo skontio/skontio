@@ -38,6 +38,10 @@ class TimeEntry(models.Model):
     document = models.ForeignKey(
         "documents.Document", null=True, blank=True, on_delete=models.SET_NULL, related_name="time_entries"
     )
+    # the position that charges this entry: removing it frees the entry
+    line = models.ForeignKey(
+        "documents.DocumentLine", null=True, blank=True, on_delete=models.SET_NULL, related_name="time_entries"
+    )
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT)
     created_at = models.DateTimeField(auto_now_add=True)
 

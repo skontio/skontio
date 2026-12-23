@@ -35,6 +35,16 @@ class Migration(migrations.Migration):
                     ),
                 ),
                 (
+                    "line",
+                    models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=django.db.models.deletion.SET_NULL,
+                        related_name="time_entries",
+                        to="documents.documentline",
+                    ),
+                ),
+                (
                     "created_by",
                     models.ForeignKey(
                         blank=True, null=True, on_delete=django.db.models.deletion.PROTECT, to=settings.AUTH_USER_MODEL

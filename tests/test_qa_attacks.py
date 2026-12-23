@@ -13,7 +13,7 @@ import pytest
 from django.utils import timezone
 
 from skontio.documents.models import Document
-from skontio.documents.services import add_line, create_draft, finalize
+from skontio.documents.services import DocumentError, add_line, create_draft, finalize, replace_lines
 from skontio.expenses.models import RecurringExpense
 from skontio.recurring.models import RecurringInvoice
 from skontio.recurring.services import due
@@ -22,6 +22,8 @@ from skontio.timetracking.models import TimeEntry, TimeSettings
 from skontio.tools.registry import ToolError, call_tool
 
 HUGE = "9" * 30
+
+YEAR = dt.date.today().year + 1
 
 
 @pytest.fixture
@@ -164,11 +166,11 @@ def test_no_time_on_contacts_the_form_does_not_offer(web, shop, how):
 
 def _invoice_args(shop, **change):
     line = {"item_id": shop.item.pk, "quantity": "1"}
-    return {"name": "Abo", "start_date": "2027-01-01", "customer_number": shop.org.number, "lines": [line], **change}
+    return {"name": "Abo", "start_date": f"{YEAR}-01-01", "customer_number": shop.org.number, "lines": [line], **change}
 
 
 def _expense_args(**change):
-    return {"name": "Server", "supplier": "Hoster", "gross_amount": "10", "start_date": "2027-01-01", **change}
+    return {"name": "Server", "supplier": "Hoster", "gross_amount": "10", "start_date": f"{YEAR}-01-01", **change}
 
 
 @pytest.mark.parametrize("name", ["recurring_invoice_update", "recurring_expense_update"])
@@ -256,7 +258,7 @@ def test_arguments_are_not_silently_ignored(ctx, shop, extra):
                           service_period=(dt.date(2026, 3, 1), dt.date(2026, 3, 1)))  # fmt: skip
     add_line(source, text="x", quantity=1, unit_code="HUR", unit_price=1)
     number = finalize(source).number
-    args = {"name": "Kopie", "start_date": "2027-01-01", "from_invoice_number": number, **extra}
+    args = {"name": "Kopie", "start_date": f"{YEAR}-01-01", "from_invoice_number": number, **extra}
     with pytest.raises(ToolError):
         call_tool(ctx, "recurring_invoice_create", args)
     assert RecurringInvoice.objects.get() == series
@@ -266,4 +268,14 @@ def test_expense_cannot_end_before_the_next_open_period_silently(ctx):
     pk = call_tool(ctx, "recurring_expense_create", _expense_args())["series_id"]
     RecurringExpense.objects.filter(pk=pk).update(done=6)
     with pytest.raises(ToolError):
-        call_tool(ctx, "recurring_expense_update", {"series_id": pk, "end_date": "2027-02-01"})
+        call_tool(ctx, "recurring_expense_update", {"series_id": pk, "end_date": f"{YEAR}-02-01"})
+
+
+def test_rewriting_all_lines_of_a_time_draft_is_refused(shop, rate):
+    entry = _entry(shop)
+    draft = services.create_invoice(shop.company, shop.org, [entry.pk])
+    with pytest.raises(DocumentError):
+        replace_lines(draft, [{"text": "Pauschal", "quantity": 1, "unit_code": "HUR", "unit_price": 1}])
+    draft.delete()
+    entry.refresh_from_db()
+    assert entry.document is None and entry.line is None

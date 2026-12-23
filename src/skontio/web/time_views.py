@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from django import forms
 from django.contrib import messages
 from django.shortcuts import get_object_or_404, redirect, render
@@ -13,6 +15,8 @@ from skontio.documents.services import DocumentError
 from skontio.timetracking import services
 from skontio.timetracking.models import TimeEntry, TimeSettings
 from skontio.web.support import company_view
+
+ID = re.compile(r"[0-9]{1,12}")
 
 
 class SettingsForm(forms.ModelForm):
@@ -61,7 +65,7 @@ def time_overview(request):
             return redirect("/zeiten/")
     elif request.method == "POST":
         value = request.POST.get("customer", "")
-        customer = _customers(company).filter(pk=value).first() if value.isdigit() else None
+        customer = _customers(company).filter(pk=value).first() if ID.fullmatch(value) else None
         if customer is None:
             messages.error(request, "Bitte einen Kunden wählen")
         else:
@@ -86,7 +90,7 @@ def time_customer(request, pk: int):
     customer = get_object_or_404(Customer, pk=pk, company=request.company)
     if request.method == "POST":
         if request.POST.get("aktion") == "abrechnen":
-            ids = [int(v) for v in request.POST.getlist("eintrag") if v.isdigit()]
+            ids = [int(v) for v in request.POST.getlist("eintrag") if ID.fullmatch(v)]
             try:
                 draft = services.create_invoice(request.company, customer, ids, user=request.user)
                 return redirect(f"/dokumente/{draft.pk}/")
@@ -122,8 +126,7 @@ def time_entry_change(request, pk: int):
     if action == "loeschen" and entry.document is None:
         entry.delete()
     elif action == "freigeben" and services.releasable(entry):
-        entry.document = None
-        entry.save(update_fields=["document"])
+        services.release(entry)
     else:
         messages.error(request, "Das geht bei diesem Eintrag nicht.")
     return redirect(f"/zeiten/kunde/{entry.customer_id}/")
