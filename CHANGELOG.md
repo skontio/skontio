@@ -1,5 +1,13 @@
 # Änderungen
 
+## Unveröffentlicht
+
+### Neu
+
+- **Rundnachricht**: Eine E-Mail an ausgewählte oder alle Kunden. Jeder bekommt eine eigene Mail mit Anrede
+  (`{name}`) und dem Logo der Standardvorlage, verschickt vom Worker; mit Testmail, Rückfrage vor dem Senden und
+  Versandstand je Empfänger. Neue Migration (`mail` 0002).
+
 ## 0.6.0 – 2026-11-25
 
 Skontio hat jetzt wahlweise eine neue Oberfläche, und Angebote trennen einmalige von laufenden Positionen. Update

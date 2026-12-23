@@ -1,0 +1,16 @@
+{% extends "web/base.html" %}
+{% block title %}{{ broadcast.subject }}{% endblock %}
+{% block content %}
+<div class="heading"><h1>{{ broadcast.subject }}</h1><a class="button secondary" href="/rundnachrichten/">Zurück</a></div>
+<p class="muted">Der Worker verschickt die Mails nach und nach. Lade die Seite neu, um den Stand zu sehen. Bleibt ein
+  Eintrag auf „wird gesendet“, wurde der Versand unterbrochen; er wird nicht von selbst wiederholt.</p>
+<div class="table-scroll"><table class="list">
+  <thead><tr><th>Name</th><th>E-Mail</th><th>Status</th></tr></thead>
+  <tbody>{% for r in recipients %}
+    <tr><td>{{ r.name }}</td><td>{{ r.email }}</td>
+      <td>{% if r.status == "failed" %}<span class="badge danger">fehlgeschlagen</span><br><span class="muted">{{ r.error }}</span>{% else %}{{ r.get_status_display }}{% endif %}</td></tr>
+  {% endfor %}</tbody>
+</table></div>
+<h2>Text</h2>
+<p>{{ broadcast.body|linebreaksbr }}</p>
+{% endblock %}

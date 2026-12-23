@@ -146,6 +146,13 @@ def fetch_banks(now: dt.datetime | None = None) -> JobRun | None:
     )
 
 
+def send_broadcasts() -> int:
+    """Rundnachrichten: a few waiting mails per tick."""
+    from skontio.mail.broadcasts import send_pending
+
+    return send_pending()
+
+
 def migrations_pending() -> bool:
     executor = MigrationExecutor(connection)
     return bool(executor.migration_plan(executor.loader.graph.leaf_nodes()))
@@ -221,6 +228,7 @@ def serve(stop: threading.Event, tick: float = TICK_SECONDS) -> None:
                 run_due()
                 poll_mailbox()
                 fetch_banks()
+                send_broadcasts()
         except Exception:  # noqa: BLE001 – e.g. database briefly unreachable; try again next tick
             log.exception("Worker-Durchlauf fehlgeschlagen")
         stop.wait(tick)

@@ -7,6 +7,7 @@
   <a class="navlink" href="/wiederkehrend/" {% nav_current "/wiederkehrend/" %}>{% nav_icon "repeat" %}<span>Wiederkehrend</span></a>
   <a class="navlink" href="/mahnwesen/" {% nav_current "/mahnwesen/" %}>{% nav_icon "bell" %}<span>Mahnwesen</span></a>
   <a class="navlink" href="/postausgang/" {% nav_current "/postausgang/" %}>{% nav_icon "send" %}<span>Postausgang</span></a>
+  {% if can_finalize %}<a class="navlink" href="/rundnachrichten/" {% nav_current "/rundnachrichten/" %}>{% nav_icon "mail" %}<span>Rundnachricht</span></a>{% endif %}
 </div>
 <div class="navgroup">
   <h2>Ausgaben und Bank</h2>

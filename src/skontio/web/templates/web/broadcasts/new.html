@@ -1,0 +1,52 @@
+{% extends "web/base.html" %}
+{% block title %}Rundnachricht{% endblock %}
+{% block content %}
+<div class="heading"><h1>Rundnachricht</h1></div>
+{% if not smtp %}<p class="danger">Kein SMTP-Server eingerichtet – ohne ihn kann nichts versendet werden.</p>{% endif %}
+<p class="muted">Jeder Kunde bekommt eine eigene E-Mail und sieht die anderen nicht. Werbung darfst du nur mit
+  Einwilligung verschicken (§ 7 UWG).</p>
+<form method="post">
+  {% csrf_token %}
+  <p><label for="subject">Betreff</label><br>
+    <input id="subject" type="text" name="subject" value="{{ subject }}" maxlength="200" required></p>
+  <p><label for="body">Text</label><br>
+    <textarea id="body" name="body" rows="14" required>{{ body }}</textarea><br>
+    <span class="muted">{name} wird durch den Namen des Kunden ersetzt. Leerzeilen trennen Absätze, Zeilen mit
+      „- “ werden zur Liste. Das Logo deiner Standardvorlage steht oben in der Mail.</span></p>
+  <fieldset>
+    <legend>Empfänger</legend>
+    <p><label><input type="checkbox" name="alle" value="1" {% if everyone %}checked{% endif %}>
+      Alle {{ customers|length }} Kunden mit E-Mail-Adresse</label></p>
+    <div class="table-scroll"><table class="list">
+      <thead><tr><th>Auswahl</th><th>Name</th><th>E-Mail</th><th class="hide-small">Schlagworte</th></tr></thead>
+      <tbody>{% for c in customers %}
+        <tr>
+          <td><input type="checkbox" name="kunden" value="{{ c.pk }}" id="k{{ c.pk }}" {% if c.pk in chosen %}checked{% endif %}></td>
+          <td><label for="k{{ c.pk }}">{{ c.name }}</label></td>
+          <td>{{ c.email }}</td>
+          <td class="hide-small">{{ c.tags.all|join:", " }}</td>
+        </tr>
+      {% empty %}
+        <tr><td colspan="4" class="muted">Kein Kunde hat eine E-Mail-Adresse.</td></tr>
+      {% endfor %}</tbody>
+    </table></div>
+  </fieldset>
+  {% if confirm %}
+    <p role="status"><strong>Die Nachricht geht an {{ selected|length }} Kunden. Das lässt sich nicht zurückholen.</strong></p>
+    <button type="submit" name="aktion" value="senden">Jetzt an {{ selected|length }} Kunden senden</button>
+  {% else %}
+    <button type="submit" name="aktion" value="pruefen">Weiter zum Senden</button>
+  {% endif %}
+  <button type="submit" name="aktion" value="test" class="secondary">Testmail an mich</button>
+</form>
+{% if history %}
+<h2>Bisher versendet</h2>
+<div class="table-scroll"><table class="list">
+  <thead><tr><th>Zeitpunkt</th><th>Betreff</th><th>Versendet</th><th>Fehlgeschlagen</th></tr></thead>
+  <tbody>{% for b in history %}
+    <tr><td>{{ b.created_at|date:"d.m.Y H:i" }}</td><td><a href="/rundnachrichten/{{ b.pk }}/">{{ b.subject }}</a></td>
+      <td>{{ b.sent }} von {{ b.total }}</td><td>{{ b.failed }}</td></tr>
+  {% endfor %}</tbody>
+</table></div>
+{% endif %}
+{% endblock %}
