@@ -301,7 +301,7 @@ Images entstehen automatisch auf GitHub (`ghcr.io/skontio/skontio`):
 | Tag | Inhalt | Für |
 |---|---|---|
 | `:0.8` | neueste Version 0.8.x (Fehlerbehebungen) | Produktivbetrieb |
-| `:0.8.0` | genau diese Version | festhalten, zurückgehen |
+| `:0.8.1` | genau diese Version | festhalten, zurückgehen |
 | `:edge` | aktueller Stand von `main` | Testinstanz |
 
 **Produktiv:** `CHANGELOG.md` lesen, Image-Tag in der Compose-Datei erhöhen (z. B. `0.7` → `0.8`), App aktualisieren. Vor den

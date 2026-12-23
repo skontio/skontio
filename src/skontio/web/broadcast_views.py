@@ -8,7 +8,10 @@ from django.contrib import messages
 from django.db.models import Count, Q
 from django.http import HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
+from django.utils.csp import CSP
 from django.utils.http import content_disposition_header
+from django.views.decorators.clickjacking import xframe_options_sameorigin
+from django.views.decorators.csp import csp_override
 
 from skontio.archive.services import load
 from skontio.mail import broadcasts
@@ -108,6 +111,27 @@ def broadcast_detail(request, pk: int):
         "smtp": smtp_configured(),
     }
     return render(request, "web/broadcasts/detail.html", context)
+
+
+# The mail is foreign HTML: no scripts, no forms, no access to Skontio – only styles and pictures.
+PREVIEW_CSP = {
+    "default-src": [CSP.NONE],
+    "style-src": [CSP.UNSAFE_INLINE],
+    "img-src": ["data:", "https:"],
+    "sandbox": True,  # no allow-… token; an empty list would drop the directive
+    "frame-ancestors": [CSP.SELF],
+}
+
+
+@csp_override(PREVIEW_CSP)
+@xframe_options_sameorigin
+@company_view
+@full_access
+def broadcast_preview(request, pk: int):
+    broadcast = get_object_or_404(Broadcast, pk=pk, company=request.company)
+    response = HttpResponse(broadcasts.preview_html(broadcast))
+    response["Referrer-Policy"] = "no-referrer"  # pictures loaded from elsewhere learn nothing about Skontio
+    return response
 
 
 @company_view

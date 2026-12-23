@@ -15,6 +15,7 @@ from django.core.mail import EmailMessage
 from django.utils import timezone
 
 from skontio.audit.services import record
+from skontio.mail import logged
 
 log = logging.getLogger("skontio.watch")
 
@@ -69,9 +70,10 @@ def _notify(company, changed: list[str], before: dict, user) -> None:
         "prüfe die Firmendaten und das Änderungsprotokoll und sperre den betroffenen Zugang.",
     ]
     try:
-        EmailMessage(
+        message = EmailMessage(
             f"Skontio: Bankverbindung oder Zahlungsangaben von {company.name} geändert",
             "\n".join(lines), from_email=settings.DEFAULT_FROM_EMAIL, to=recipients,
-        ).send()  # fmt: skip
+        )  # fmt: skip
+        logged.send(message, kind="Warnung Zahlungsangaben")
     except Exception:  # noqa: BLE001 – the change is saved and recorded; a missing mail server must not undo it
         log.exception("Warnung über geänderte Firmendaten konnte nicht verschickt werden")

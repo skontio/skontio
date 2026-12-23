@@ -18,6 +18,7 @@ from skontio.documents.languages import Lang
 from skontio.documents.models import INVOICE_TYPES, Document, Rendition
 from skontio.documents.renditions import TITLES
 from skontio.documents.services import amount_due
+from skontio.mail import logged
 from skontio.mail.models import MailLog
 from skontio.payments.link import build as build_payment_link
 from skontio.payments.services import open_amount
@@ -162,7 +163,7 @@ def send_document(
         sent_by=sent_by,
     )
     try:
-        message.send()
+        logged.send(message, kind=f"Dokument {document.number}")
     except (OSError, smtplib.SMTPException) as exc:
         log.status, log.error = MailLog.Status.FAILED, str(exc)[:2000]
         log.save()

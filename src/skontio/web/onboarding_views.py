@@ -16,6 +16,7 @@ from skontio.banking import psd2
 from skontio.core import onboarding, watch
 from skontio.documents.layouts import TemplateError, default_template, layout_context, save_template, soft
 from skontio.documents.models import DocumentTemplate
+from skontio.mail import logged
 from skontio.web.forms import AppearanceStepForm, BankStepForm, ShippingStepForm
 from skontio.web.support import admin_required, current_company
 
@@ -143,10 +144,11 @@ def shipping(request):
             messages.error(request, "Für die Testmail fehlt eine E-Mail-Adresse (in deinem Konto oder der Firma).")
         else:
             try:
-                EmailMessage(
+                message = EmailMessage(
                     "Skontio: Testmail", "Der E-Mail-Versand aus Skontio funktioniert.", to=[to],
                     reply_to=[company.email] if company.email else None,
-                ).send()  # fmt: skip
+                )  # fmt: skip
+                logged.send(message, kind="Testmail Einrichtung")
             except Exception as exc:  # noqa: BLE001 – SMTP errors are shown, not raised
                 messages.error(request, f"Testmail fehlgeschlagen: {type(exc).__name__}: {exc}"[:300])
             else:
