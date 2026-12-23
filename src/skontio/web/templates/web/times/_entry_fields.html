@@ -1,0 +1,6 @@
+<p><label for="started_at">Datum und Uhrzeit</label><input id="started_at" type="datetime-local" name="started_at" value="{{ now|date:'Y-m-d\TH:i' }}" required></p>
+<p><label for="duration">Dauer</label><input id="duration" type="text" name="duration" placeholder="1:30 oder 1,5" required></p>
+<p class="full"><label for="description">Was wurde getan</label><input id="description" type="text" name="description" maxlength="300" required></p>
+<p class="full"><label for="tags">Tags (mit Komma getrennt)</label><input id="tags" type="text" name="tags" list="used-tags" placeholder="NAS, Updates">
+  <datalist id="used-tags">{% for t in used_tags %}<option value="{{ t }}">{% endfor %}</datalist></p>
+<div class="full actions"><button type="submit" name="aktion" value="buchen">Zeit buchen</button></div>

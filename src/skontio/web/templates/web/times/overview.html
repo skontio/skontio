@@ -1,0 +1,26 @@
+{% extends "web/base.html" %}
+{% block title %}Zeiten{% endblock %}
+{% block content %}
+<div class="heading"><h1>Zeiten</h1></div>
+<form method="post" class="card form grid2">{% csrf_token %}
+  <p class="full"><label for="customer">Kunde</label><select id="customer" name="customer" required>
+    <option value="">– wählen –</option>{% for c in customers %}<option value="{{ c.pk }}">{{ c.name }}</option>{% endfor %}</select></p>
+  {% include "web/times/_entry_fields.html" %}
+</form>
+<h2>Offen zum Abrechnen</h2>
+<div class="table-scroll"><table class="list">
+  <thead><tr><th>Kunde</th><th class="num">Stunden</th><th class="num">Netto</th></tr></thead>
+  <tbody>{% for customer, open_hours, net in rows %}
+    <tr><td><a href="/zeiten/kunde/{{ customer.pk }}/">{{ customer.name }}</a></td><td class="num">{{ open_hours|floatformat:"2g" }}</td>
+      <td class="num amount">{% if net is not None %}{{ net|floatformat:"2g" }} €{% else %}–{% endif %}</td></tr>
+  {% empty %}
+    <tr><td colspan="3" class="muted">Keine offenen Zeiten.</td></tr>
+  {% endfor %}</tbody>
+</table></div>
+<details class="card" {% if not rate or settings_form.errors %}open{% endif %}><summary><h2>Mein Stundensatz</h2></summary>
+  <form method="post" class="form grid2">{% csrf_token %}
+    {% with form=settings_form %}{% include "web/_fields.html" %}{% endwith %}
+    <div class="full actions"><button type="submit" name="aktion" value="einstellungen">Speichern</button></div>
+  </form>
+</details>
+{% endblock %}

@@ -27,6 +27,10 @@ def ui_theme(request):
                     "company.ui_theme_changed", actor=request.user, company=company, entity="company",
                     entity_id=company.pk, data={"from": before, "to": chosen},
                 )  # fmt: skip
+            # the marker tells an unchecked box from a form that does not have it at all
+            if request.POST.get("kontakte") == "1":
+                company.show_suppliers = request.POST.get("show_suppliers") == "1"
+                company.save(update_fields=["show_suppliers"])
             messages.success(request, "Oberfläche gespeichert.")
             return redirect("ui_theme")
     return render(request, "web/ui_theme.html", {"company": company, "themes": UiTheme.choices})

@@ -1,5 +1,25 @@
 # Änderungen
 
+## 0.8.0 – 2026-12-23
+
+Zeiten erfassen und abrechnen, und Abos per Assistent pflegen. Update wie gewohnt per Image-Tag `0.8`; zwei neue
+Migrationen (`core` 0011, `timetracking` 0001), das automatische Backup vor dem Update greift.
+
+### Neu
+
+- **Zeiterfassung**: Zeiten pro Kunde mit Datum, Uhrzeit, Tätigkeit und Tags buchen und aus den offenen Einträgen
+  mit deinem Stundensatz einen Rechnungsentwurf erstellen.
+- **MCP: wiederkehrende Rechnungen und Ausgaben** auflisten, anlegen, ändern und pausieren (neue Berechtigungen
+  `recurring:read` und `recurring:write`). Automatischer Versand lässt sich so nicht einschalten; Serien, die schon
+  automatisch versenden, können nur pausiert werden.
+- **Lieferanten ausblendbar**: Unter Einstellungen → Oberfläche lässt sich „Lieferanten anzeigen“ abschalten
+  (Voreinstellung: an). Menü und Liste heißen dann „Kunden“.
+
+### Behoben
+
+- Unsichtbare Steuerzeichen aus eingefügtem Text werden entfernt; sie konnten das Festschreiben einer Rechnung
+  verhindern.
+
 ## 0.7.0 – 2026-12-23
 
 Skontio verschickt jetzt Rundnachrichten an Kunden, und mehrere Sicherheitslücken in Abhängigkeiten sind behoben –

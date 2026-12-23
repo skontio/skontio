@@ -5,9 +5,10 @@ from __future__ import annotations
 from decimal import Decimal
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from skontio.core.models import DOCUMENT_LANGUAGES
+from skontio.core.text import XML_INVALID
 
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
 Text = Annotated[str, StringConstraints(strip_whitespace=True, max_length=2000)]
@@ -37,3 +38,11 @@ Limit = Annotated[int, Field(ge=1, le=50)]
 
 class Input(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    @model_validator(mode="after")
+    def no_control_characters(self):
+        for name, value in self.__dict__.items():
+            for text in value if isinstance(value, list) else [value]:
+                if isinstance(text, str) and XML_INVALID.search(text):
+                    raise ValueError(f"{name} enthält unzulässige Steuerzeichen")
+        return self

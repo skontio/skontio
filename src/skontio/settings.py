@@ -122,6 +122,7 @@ INSTALLED_APPS = [
     "skontio.banking",
     "skontio.accounting",
     "skontio.assistant",
+    "skontio.timetracking",
 ]
 
 MIDDLEWARE = [
@@ -292,6 +293,8 @@ MCP_SCOPES = {
     "drafts:write": "Angebots- und Rechnungsentwürfe anlegen und ändern",
     "documents:read": "Rechnungen und offene Posten lesen",
     "reports:read": "Auswertungen lesen",
+    "recurring:read": "Wiederkehrende Rechnungen und Ausgaben lesen",
+    "recurring:write": "Wiederkehrende Rechnungen und Ausgaben anlegen, ändern und pausieren",
 }
 # MCP privacy and abuse limits (plan §7.3): private customers pseudonymised unless switched off
 MCP_PSEUDONYMISE_PERSONS = env_bool("SKONTIO_MCP_PSEUDONYMISE_PERSONS", True)
