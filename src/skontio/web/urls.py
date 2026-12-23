@@ -2,6 +2,7 @@ from django.urls import path
 
 from skontio.web import assistant_views as assistant
 from skontio.web import banking_views as banking
+from skontio.web import broadcast_views as broadcast
 from skontio.web import document_views as docs
 from skontio.web import dunning_views as dunning
 from skontio.web import expense_views as expenses
@@ -98,6 +99,11 @@ urlpatterns = [
     path("assistent/<int:pk>/", assistant.assistant_run, name="assistant_run"),
     path("suche/", search_views.quick_search, name="quick_search"),
     path("postausgang/", outbox_views.outbox, name="outbox"),
+    path("rundnachrichten/", broadcast.broadcast_list, name="broadcast_list"),
+    path("rundnachrichten/neu/", broadcast.broadcast_edit, name="broadcast_new"),
+    path("rundnachrichten/<int:pk>/bearbeiten/", broadcast.broadcast_edit, name="broadcast_edit"),
+    path("rundnachrichten/<int:pk>/datei/<int:file_pk>/", broadcast.broadcast_file, name="broadcast_file"),
+    path("rundnachrichten/<int:pk>/", broadcast.broadcast_detail, name="broadcast_detail"),
     path("", views.dashboard, name="dashboard"),
     path("einrichtung/", views.setup, name="setup"),
     path("einrichtung/assistent/", onboarding_views.overview, name="onboarding"),

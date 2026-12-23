@@ -1,0 +1,35 @@
+{% extends "web/base.html" %}
+{% block title %}{{ broadcast.subject }}{% endblock %}
+{% block content %}
+<div class="heading"><h1>{{ broadcast.subject }}</h1><a class="button secondary" href="/rundnachrichten/">Zurück</a></div>
+{% if broadcast.queued_at %}
+  <p class="muted">Freigegeben am {{ broadcast.queued_at|date:"d.m.Y H:i" }}. Der Worker verschickt die Mails nach und
+    nach; lade die Seite neu, um den Stand zu sehen. Bleibt ein Eintrag auf „wird gesendet“, wurde der Versand
+    unterbrochen; er wird nicht von selbst wiederholt.</p>
+{% else %}
+  {% if not smtp %}<p class="danger">Kein SMTP-Server eingerichtet – ohne ihn kann nichts versendet werden.</p>{% endif %}
+  <p role="status"><strong>Entwurf.</strong> Die Nachricht geht an {{ recipients|length }} Kunden. Nach dem Senden
+    lässt sie sich nicht zurückholen.</p>
+  <form method="post">
+    {% csrf_token %}
+    <button type="submit" name="aktion" value="senden">Jetzt an {{ recipients|length }} Kunden senden</button>
+    <button type="submit" name="aktion" value="test" class="secondary">Testmail an mich</button>
+    <a class="button secondary" href="/rundnachrichten/{{ broadcast.pk }}/bearbeiten/">Bearbeiten</a>
+    <button type="submit" name="aktion" value="verwerfen" class="secondary">Verwerfen</button>
+  </form>
+{% endif %}
+{% if attachments %}<h2>Anhänge</h2><ul>{% for a in attachments %}
+  <li><a href="/rundnachrichten/{{ broadcast.pk }}/datei/{{ a.pk }}/">{{ a.filename }}</a> ({{ a.blob.size|filesizeformat }})</li>{% endfor %}</ul>{% endif %}
+<h2>Empfänger</h2>
+<div class="table-scroll"><table class="list">
+  <thead><tr><th>Name</th><th>E-Mail</th><th>Status</th></tr></thead>
+  <tbody>{% for r in recipients %}
+    <tr><td>{{ r.name }}</td><td>{{ r.email }}</td>
+      <td>{% if not broadcast.queued_at %}Entwurf{% elif r.status == "failed" %}<span class="badge danger">fehlgeschlagen</span><br><span class="muted">{{ r.error }}</span>{% else %}{{ r.get_status_display }}{% endif %}</td></tr>
+  {% endfor %}</tbody>
+</table></div>
+<h2>Text</h2>
+{% if broadcast.html %}<p class="muted">Versendet wird die HTML-Datei. So sieht die Nur-Text-Fassung aus; das Aussehen
+  zeigt die Testmail.</p>{% endif %}
+<p>{{ broadcast.body|linebreaksbr }}</p>
+{% endblock %}

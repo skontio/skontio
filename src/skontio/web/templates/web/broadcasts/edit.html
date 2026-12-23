@@ -1,0 +1,48 @@
+{% extends "web/base.html" %}
+{% block title %}{% if draft %}Entwurf bearbeiten{% else %}Neue Rundnachricht{% endif %}{% endblock %}
+{% block content %}
+<div class="heading"><h1>{% if draft %}Entwurf bearbeiten{% else %}Neue Rundnachricht{% endif %}</h1><a class="button secondary" href="/rundnachrichten/">Zurück</a></div>
+<p class="muted">Jeder Kunde bekommt eine eigene E-Mail und sieht die anderen nicht. Werbung darfst du nur mit
+  Einwilligung verschicken (§ 7 UWG).</p>
+<form method="post" enctype="multipart/form-data">
+  {% csrf_token %}
+  <p><label for="subject">Betreff</label><br>
+    <input id="subject" type="text" name="subject" value="{{ subject }}" maxlength="200" required></p>
+  <p><label for="body">Text</label><br>
+    <textarea id="body" name="body" rows="14">{{ body }}</textarea><br>
+    <span class="muted">{name} wird durch den Namen des Kunden ersetzt. Leerzeilen trennen Absätze, Zeilen mit
+      „- “ werden zur Liste. Das Logo deiner Standardvorlage steht oben in der Mail.</span></p>
+  <p><label for="html">HTML-Datei als Mail (optional)</label><br>
+    <input id="html" type="file" name="html_datei" accept=".html,.htm,text/html"><br>
+    <span class="muted">Die Datei ersetzt die Gestaltung oben samt Logo; {name} geht auch darin. Bilder müssen in der
+      Datei eingebettet sein. Der Text oben ist dann die Nur-Text-Fassung – leer lassen, um sie aus der Datei zu
+      erzeugen.</span></p>
+  {% if draft.html %}<p><label><input type="checkbox" name="html_entfernen" value="1"> Gespeicherte HTML-Datei entfernen</label></p>{% endif %}
+  <p><label for="files">Anhänge</label><br>
+    <input id="files" type="file" name="anhaenge" multiple><br>
+    <span class="muted">PDF, Bilder, Text, Word, Excel, LibreOffice – zusammen höchstens 20 MB.</span></p>
+  {% for a in attachments %}<p><label><input type="checkbox" name="entfernen" value="{{ a.pk }}"> {{ a.filename }} entfernen</label></p>{% endfor %}
+  <fieldset>
+    <legend>Empfänger</legend>
+    <p><label><input type="checkbox" name="alle" value="1" {% if everyone %}checked{% endif %}>
+      Alle {{ customers|length }} Kunden mit E-Mail-Adresse</label></p>
+    {% if tags %}<p>Alle mit Tag:{% for tag, count in tags %}
+      <label><input type="checkbox" name="tags" value="{{ tag.pk }}"> {{ tag.name }} ({{ count }})</label>{% endfor %}</p>
+    <p class="muted">Tags und einzelne Häkchen addieren sich. Wer dabei ist, siehst du nach dem Speichern.</p>{% endif %}
+    <div class="table-scroll"><table class="list">
+      <thead><tr><th>Auswahl</th><th>Name</th><th>E-Mail</th><th class="hide-small">Tags</th></tr></thead>
+      <tbody>{% for c in customers %}
+        <tr>
+          <td><input type="checkbox" name="kunden" value="{{ c.pk }}" id="k{{ c.pk }}" {% if c.pk in chosen %}checked{% endif %}></td>
+          <td><label for="k{{ c.pk }}">{{ c.name }}</label></td>
+          <td>{{ c.email }}</td>
+          <td class="hide-small">{{ c.tags.all|join:", " }}</td>
+        </tr>
+      {% empty %}
+        <tr><td colspan="4" class="muted">Kein Kunde hat eine E-Mail-Adresse.</td></tr>
+      {% endfor %}</tbody>
+    </table></div>
+  </fieldset>
+  <button type="submit">Speichern und prüfen</button>
+</form>
+{% endblock %}
