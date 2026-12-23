@@ -6,7 +6,9 @@
 
 - **Rundnachricht**: Eine E-Mail an ausgewählte oder alle Kunden. Jeder bekommt eine eigene Mail mit Anrede
   (`{name}`) und dem Logo der Standardvorlage, verschickt vom Worker; mit Testmail, Rückfrage vor dem Senden und
-  Versandstand je Empfänger. Neue Migration (`mail` 0002).
+  Versandstand je Empfänger. Anhänge, eine eigene HTML-Datei als
+  Mail und eine Liste aller bisherigen Rundnachrichten. Kunden bekommen
+  im Formular Tags, und Rundnachrichten lassen sich an alle mit einem Tag schicken. Neue Migration (`mail` 0002).
 
 ## 0.6.0 – 2026-11-25
 

@@ -31,6 +31,17 @@ def normalise_vat_id(raw: str) -> str:
     return vat_id
 
 
+def set_tags(customer: Customer, names: list[str]) -> None:
+    """Replace the customer's tags; "webhosting" and "Webhosting" are the same tag."""
+    tags = []
+    for name in (n.strip() for n in names):
+        if not name:
+            continue
+        tag = Tag.objects.filter(company=customer.company, name__iexact=name).first()
+        tags.append(tag or Tag.objects.create(company=customer.company, name=name))
+    customer.tags.set(tags)
+
+
 def create_customer(
     company, *, name: str, tags: list[str] | None = None, vat_id: str = "", role: str = Customer.Role.CUSTOMER, **fields
 ) -> Customer:
@@ -52,9 +63,7 @@ def create_customer(
             role=role,
             **fields,
         )
-        for tag_name in tags or []:
-            tag, _ = Tag.objects.get_or_create(company=company, name=tag_name.strip())
-            customer.tags.add(tag)
+        set_tags(customer, tags or [])
     return customer
 
 

@@ -196,6 +196,25 @@ class CustomerForm(forms.ModelForm):
             raise forms.ValidationError(str(exc)) from exc
 
 
+class CustomerEditForm(CustomerForm):
+    """The web form also edits the tags; the CSV import brings its own column."""
+
+    tags = forms.CharField(
+        label="Tags", required=False, max_length=1000, help_text="Mit Komma getrennt, z. B. Webhosting, NAS"
+    )
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        if self.instance.pk:
+            self.initial["tags"] = ", ".join(tag.name for tag in self.instance.tags.all())
+
+    def clean_tags(self):
+        names = dict.fromkeys(t.strip()[:50] for t in self.cleaned_data["tags"].split(",") if t.strip())
+        if len(names) > 20:
+            raise forms.ValidationError("Höchstens 20 Tags")
+        return list(names)
+
+
 class NewDocumentForm(forms.Form):
     doc_type = forms.ChoiceField(
         label="Art",

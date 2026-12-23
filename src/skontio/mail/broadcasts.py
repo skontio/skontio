@@ -7,26 +7,44 @@ crash a mail stays "wird gesendet" rather than arriving twice.
 
 from __future__ import annotations
 
+import base64
+import binascii
+import html as htmllib
+import re
 import smtplib
-from email.mime.image import MIMEImage
 
 from django.conf import settings
 from django.core.mail import EmailMultiAlternatives
 from django.db import transaction
 from django.utils import timezone
-from django.utils.html import escape
+from django.utils.html import escape, strip_tags
 
-from skontio.archive.services import load
+from skontio.archive.services import load, release, store
+from skontio.attachments.services import AttachmentError, detect_mime
 from skontio.crm.activities import log_activity
 from skontio.crm.models import Activity, Customer
 from skontio.crm.services import CUSTOMER_ROLES
 from skontio.documents.layouts import default_template
-from skontio.mail.models import Broadcast, BroadcastRecipient
-from skontio.mail.services import MailError, smtp_configured
+from skontio.mail.models import Broadcast, BroadcastAttachment, BroadcastRecipient
+from skontio.mail.services import MAX_MAIL_BYTES, MailError, smtp_configured
 
 BATCH = 10  # per worker tick (30 s): gentle enough for ordinary SMTP limits
 PLACEHOLDER = "{name}"
-LOGO_CID = "logo"
+MAX_HTML_BYTES = 2 * 1024 * 1024
+DATA_IMAGE = re.compile(r"data:image/(png|jpeg|gif|webp);base64,([A-Za-z0-9+/=\s]+)")
+
+
+class _Mail(EmailMultiAlternatives):
+    """Inline pictures belong to the HTML part (multipart/related), or clients list them as attachments."""
+
+    inline: list = []
+
+    def message(self, *args, **kwargs):
+        message = super().message(*args, **kwargs)
+        part = message.get_body(preferencelist=("html",))
+        for cid, data, subtype in self.inline:
+            part.add_related(data, "image", subtype, cid=f"<{cid}>", disposition="inline")
+        return message
 
 
 def candidates(company):
@@ -53,59 +71,116 @@ def _paragraphs(text: str) -> str:
     return "\n".join(blocks)
 
 
-def build_message(company, *, subject: str, body: str, name: str, email: str) -> EmailMultiAlternatives:
-    text = body.replace(PLACEHOLDER, name)
-    message = EmailMultiAlternatives(
-        subject=subject,
+def _embed(html: str) -> tuple[str, list]:
+    """Turn ``data:`` pictures into inline parts – Gmail and Outlook do not show them otherwise."""
+    images = []
+
+    def replace(match):
+        try:
+            data = base64.b64decode(match[2])
+        except binascii.Error:
+            return match[0]
+        cid = f"bild{len(images) + 1}@skontio"
+        images.append((cid, data, match[1]))
+        return f"cid:{cid}"
+
+    return DATA_IMAGE.sub(replace, html), images
+
+
+def text_from_html(html: str) -> str:
+    """The plain-text part for an uploaded HTML file."""
+    text = re.sub(r"(?is)<(head|style|script)\b.*?</\1\s*>", "", html)
+    text = re.sub(r"(?i)<li\b[^>]*>", "- ", text)
+    text = re.sub(r"(?i)<br\s*/?>|</(p|div|li|h[1-6]|tr)>", "\n", text)
+    text = htmllib.unescape(strip_tags(text))
+    lines = [line.strip() for line in text.split("\n")]
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+
+
+def _own_layout(company, text: str) -> str:
+    template = default_template(company)
+    logo = ""
+    if template and template.logo:
+        data = base64.b64encode(load(template.logo)).decode("ascii")
+        logo = (
+            f'<p style="text-align:center"><img src="data:{template.logo.mime};base64,{data}" '
+            f'alt="{escape(company.name)}" style="max-width:200px;max-height:80px"></p>'
+        )
+    return (
+        '<!DOCTYPE html><html><body style="font-family:Arial,sans-serif;font-size:15px;line-height:1.5">'
+        f'<div style="max-width:600px;margin:0 auto">{logo}{_paragraphs(text)}</div></body></html>'
+    )
+
+
+def build_message(broadcast: Broadcast, *, name: str, email: str, files=None, test=False) -> EmailMultiAlternatives:
+    company = broadcast.company
+    text = broadcast.body.replace(PLACEHOLDER, name)
+    if broadcast.html:
+        html = broadcast.html.replace(PLACEHOLDER, str(escape(name)))
+    else:
+        html = _own_layout(company, text)
+    html, images = _embed(html)
+    message = _Mail(
+        subject=f"[Test] {broadcast.subject}" if test else broadcast.subject,
         body=text,
         from_email=settings.DEFAULT_FROM_EMAIL,
         to=[email],
         reply_to=[company.email] if company.email else None,
     )
-    template = default_template(company)
-    logo = ""
-    if template and template.logo:
-        image = MIMEImage(load(template.logo), _subtype=template.logo.mime.split("/")[1])
-        image.add_header("Content-ID", f"<{LOGO_CID}>")
-        image.add_header("Content-Disposition", "inline")
-        message.attach(image)
-        logo = (
-            f'<p style="text-align:center"><img src="cid:{LOGO_CID}" alt="{escape(company.name)}" '
-            'style="max-width:200px;max-height:80px"></p>'
-        )
-        message.mixed_subtype = "related"
-    message.attach_alternative(
-        '<!DOCTYPE html><html><body style="font-family:Arial,sans-serif;font-size:15px;line-height:1.5">'
-        f'<div style="max-width:600px;margin:0 auto">{logo}{_paragraphs(text)}</div></body></html>',
-        "text/html",
-    )
+    message.inline = images
+    message.attach_alternative(html, "text/html")
+    for filename, content, mime in _files(broadcast) if files is None else files:
+        message.attach(filename, content, mime)
     return message
 
 
-def _check(subject: str, body: str) -> tuple[str, str]:
-    subject, body = subject.strip(), body.strip()
-    if not subject or not body:
-        raise MailError("Betreff und Text sind nötig")
-    if "\n" in subject or "\r" in subject:
-        raise MailError("Der Betreff darf keine Zeilenumbrüche enthalten")
+def _files(broadcast: Broadcast) -> list[tuple[str, bytes, str]]:
+    return [(a.filename, load(a.blob), a.blob.mime) for a in broadcast.attachments.select_related("blob")]
+
+
+def _require_smtp() -> None:
     if not smtp_configured():
         raise MailError("Kein SMTP-Server eingerichtet (SKONTIO_SMTP_HOST, siehe docs/betrieb.md)")
-    return subject, body
 
 
-def send_test(company, *, subject: str, body: str, email: str) -> None:
-    subject, body = _check(subject, body)
-    if not email:
-        raise MailError("Für die Testmail fehlt eine E-Mail-Adresse (in deinem Konto oder der Firma).")
+def _read_html(data: bytes) -> str:
+    if len(data) > MAX_HTML_BYTES:
+        raise MailError("Die HTML-Datei ist größer als 2 MB")
     try:
-        build_message(company, subject=f"[Test] {subject}", body=body, name="Max Muster", email=email).send()
-    except (OSError, smtplib.SMTPException) as exc:
-        raise MailError(f"Testmail fehlgeschlagen: {exc}") from exc
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise MailError("Die HTML-Datei muss in UTF-8 gespeichert sein") from exc
+    if "<" not in text or "\x00" in text:
+        raise MailError("Das ist keine HTML-Datei")
+    return text
 
 
 @transaction.atomic
-def queue(company, *, subject: str, body: str, customers, user=None) -> Broadcast:
-    subject, body = _check(subject, body)
+def save_draft(
+    company,
+    *,
+    draft: Broadcast | None = None,
+    subject: str,
+    body: str,
+    customers,
+    user=None,
+    html: bytes | None = None,
+    remove_html: bool = False,
+    files=(),
+    remove=(),
+) -> Broadcast:
+    """Create or change a draft. ``files`` are (name, content) pairs, ``remove`` attachment ids."""
+    if draft is not None and (draft.company_id != company.pk or draft.queued_at):
+        raise MailError("Diese Nachricht lässt sich nicht mehr ändern")
+    draft = draft or Broadcast(company=company, created_by=user)
+    subject, body = subject.strip(), body.replace("\r\n", "\n").strip()
+    new_html = _read_html(html) if html is not None else ("" if remove_html else draft.html)
+    if new_html and (html is not None or not body):
+        body = body or text_from_html(new_html)
+    if not subject or not body:
+        raise MailError("Betreff und Text (oder eine HTML-Datei) sind nötig")
+    if "\n" in subject or "\r" in subject:
+        raise MailError("Der Betreff darf keine Zeilenumbrüche enthalten")
     recipients = {}
     for customer in customers:
         if customer.company_id != company.pk or not customer.email:
@@ -114,18 +189,67 @@ def queue(company, *, subject: str, body: str, customers, user=None) -> Broadcas
         recipients.setdefault(customer.email.lower(), customer)
     if not recipients:
         raise MailError("Bitte mindestens einen Kunden mit E-Mail-Adresse auswählen")
-    broadcast = Broadcast.objects.create(company=company, subject=subject, body=body, created_by=user)
+
+    draft.subject, draft.body, draft.html = subject, body, new_html
+    draft.save()
+    draft.recipients.all().delete()
     BroadcastRecipient.objects.bulk_create(
-        BroadcastRecipient(broadcast=broadcast, customer=c, name=c.name, email=c.email) for c in recipients.values()
+        BroadcastRecipient(broadcast=draft, customer=c, name=c.name, email=c.email) for c in recipients.values()
     )
-    return broadcast
+    for attachment in draft.attachments.filter(pk__in=list(remove)).select_related("blob"):
+        _remove(attachment)
+    for filename, data in files:
+        filename = filename.replace("\\", "/").rsplit("/", 1)[-1].replace("\r", "").replace("\n", "")[-200:]
+        if not data:
+            raise MailError(f"{filename}: die Datei ist leer")
+        try:
+            mime = detect_mime(data, filename)
+        except AttachmentError as exc:
+            raise MailError(f"{filename}: {exc}") from exc
+        BroadcastAttachment.objects.create(broadcast=draft, filename=filename, blob=store(data, mime=mime))
+    if sum(a.blob.size for a in draft.attachments.select_related("blob")) > MAX_MAIL_BYTES:
+        raise MailError("Die Anhänge sind zusammen größer als 20 MB – das nehmen viele Mailserver nicht an.")
+    return draft
+
+
+def _remove(attachment: BroadcastAttachment) -> None:
+    blob = attachment.blob
+    attachment.delete()
+    release(blob)  # keeps files that something else still uses
+
+
+@transaction.atomic
+def discard(draft: Broadcast) -> None:
+    if draft.queued_at:
+        raise MailError("Versendete Nachrichten bleiben erhalten")
+    for attachment in draft.attachments.select_related("blob"):
+        _remove(attachment)
+    draft.delete()
+
+
+def send_test(draft: Broadcast, *, email: str) -> None:
+    _require_smtp()
+    if not email:
+        raise MailError("Für die Testmail fehlt eine E-Mail-Adresse (in deinem Konto oder der Firma).")
+    try:
+        build_message(draft, name="Max Muster", email=email, test=True).send()
+    except (OSError, smtplib.SMTPException) as exc:
+        raise MailError(f"Testmail fehlgeschlagen: {exc}") from exc
+
+
+def queue(draft: Broadcast) -> None:
+    """Release a draft to the worker – only once, even if the button is pressed twice."""
+    _require_smtp()
+    Broadcast.objects.filter(pk=draft.pk, queued_at__isnull=True).update(queued_at=timezone.now())
 
 
 def send_pending(limit: int = BATCH) -> int:
     """Send up to ``limit`` waiting mails; returns how many were handled. Called by the worker."""
     if not smtp_configured():
         return 0
-    waiting = BroadcastRecipient.objects.filter(status=BroadcastRecipient.Status.PENDING)
+    waiting = BroadcastRecipient.objects.filter(
+        status=BroadcastRecipient.Status.PENDING, broadcast__queued_at__isnull=False
+    )
     handled = 0
     for pk in list(waiting.order_by("pk").values_list("pk", flat=True)[:limit]):
         # the conditional update is the claim: a second worker gets 0 rows
@@ -134,13 +258,7 @@ def send_pending(limit: int = BATCH) -> int:
         recipient = BroadcastRecipient.objects.select_related("broadcast__company", "customer").get(pk=pk)
         broadcast = recipient.broadcast
         try:
-            build_message(
-                broadcast.company,
-                subject=broadcast.subject,
-                body=broadcast.body,
-                name=recipient.name,
-                email=recipient.email,
-            ).send()
+            build_message(broadcast, name=recipient.name, email=recipient.email).send()
         except Exception as exc:  # noqa: BLE001 – one bad address must not stop the others
             recipient.status, recipient.error = BroadcastRecipient.Status.FAILED, f"{type(exc).__name__}: {exc}"[:2000]
         else:

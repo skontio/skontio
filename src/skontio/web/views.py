@@ -15,7 +15,7 @@ from skontio.catalog.services import archive_item, search_items
 from skontio.core import onboarding, watch
 from skontio.crm.activities import ActivityError, complete_follow_up, create_follow_up, due_follow_ups, log_activity
 from skontio.crm.models import Customer, FollowUp
-from skontio.crm.services import CUSTOMER_ROLES, SUPPLIER_ROLES, create_customer, search_customers
+from skontio.crm.services import CUSTOMER_ROLES, SUPPLIER_ROLES, create_customer, search_customers, set_tags
 from skontio.documents.models import INVOICE_TYPES, Document
 from skontio.documents.renditions import de_amount
 from skontio.dunning.services import candidates as dunning_candidates
@@ -25,7 +25,7 @@ from skontio.tax.engine import Regime
 from skontio.taxstatus.services import TaxStatusError, regime_for, start_regime
 from skontio.taxstatus.thresholds import small_business_status
 from skontio.web.document_views import document_state
-from skontio.web.forms import ActivityForm, CompanyForm, CustomerForm, FollowUpForm, ItemForm, SetupForm
+from skontio.web.forms import ActivityForm, CompanyForm, CustomerEditForm, FollowUpForm, ItemForm, SetupForm
 from skontio.web.support import admin_required, company_view, current_company, render_page_or_fragment
 
 
@@ -136,7 +136,7 @@ def customer_list(request):
 @company_view
 def customer_create(request):
     initial = {"role": "supplier"} if request.GET.get("rolle") == "lieferant" else None
-    form = CustomerForm(request.POST or None, initial=initial)
+    form = CustomerEditForm(request.POST or None, initial=initial)
     if request.method == "POST" and form.is_valid():
         data = dict(form.cleaned_data)
         customer = create_customer(request.company, name=data.pop("name"), vat_id=data.pop("vat_id"), **data)
@@ -147,9 +147,9 @@ def customer_create(request):
 @company_view
 def customer_detail(request, pk: int):
     customer = get_object_or_404(Customer, pk=pk, company=request.company)
-    form = CustomerForm(request.POST or None, instance=customer)
+    form = CustomerEditForm(request.POST or None, instance=customer)
     if request.method == "POST" and form.is_valid():
-        form.save()
+        set_tags(form.save(), form.cleaned_data["tags"])
         return redirect(f"/kunden/{customer.pk}/")
     documents = Document.objects.filter(company=request.company, customer=customer).prefetch_related(
         "payments", "children", "deductions"

@@ -35,6 +35,9 @@ class Broadcast(models.Model):
     company = models.ForeignKey("core.Company", on_delete=models.PROTECT, related_name="broadcasts")
     subject = models.CharField("Betreff", max_length=200)
     body = models.TextField("Text")
+    # an uploaded HTML file replaces the generated layout; ``body`` is then the plain-text part
+    html = models.TextField(blank=True, default="")
+    queued_at = models.DateTimeField(null=True, blank=True)  # None: a draft, the worker leaves it alone
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT)
     created_at = models.DateTimeField(auto_now_add=True)
 
@@ -45,6 +48,18 @@ class Broadcast(models.Model):
 
     def __str__(self) -> str:
         return self.subject
+
+
+class BroadcastAttachment(models.Model):
+    broadcast = models.ForeignKey(Broadcast, on_delete=models.CASCADE, related_name="attachments")
+    blob = models.ForeignKey("archive.Blob", on_delete=models.PROTECT, related_name="+")
+    filename = models.CharField(max_length=200)
+
+    class Meta:
+        ordering = ["pk"]
+
+    def __str__(self) -> str:
+        return self.filename
 
 
 class BroadcastRecipient(models.Model):

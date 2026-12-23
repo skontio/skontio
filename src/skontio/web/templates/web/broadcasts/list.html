@@ -1,0 +1,16 @@
+{% extends "web/base.html" %}
+{% block title %}Rundnachrichten{% endblock %}
+{% block content %}
+<div class="heading"><h1>Rundnachrichten</h1><a class="button" href="/rundnachrichten/neu/">Neue Rundnachricht</a></div>
+<div class="table-scroll"><table class="list">
+  <thead><tr><th>Zeitpunkt</th><th>Betreff</th><th>Stand</th><th class="hide-small">Anhänge</th></tr></thead>
+  <tbody>{% for b in history %}
+    <tr><td>{{ b.queued_at|default:b.created_at|date:"d.m.Y H:i" }}</td>
+      <td><a href="/rundnachrichten/{{ b.pk }}/">{{ b.subject }}</a></td>
+      <td>{% if not b.queued_at %}Entwurf, {{ b.total }} Empfänger{% else %}{{ b.sent }} von {{ b.total }} versendet{% if b.failed %} <span class="badge danger">{{ b.failed }} fehlgeschlagen</span>{% endif %}{% endif %}</td>
+      <td class="hide-small">{{ b.files }}</td></tr>
+  {% empty %}
+    <tr><td colspan="4" class="muted">Noch keine Rundnachrichten.</td></tr>
+  {% endfor %}</tbody>
+</table></div>
+{% endblock %}
