@@ -1,21 +1,37 @@
 # Änderungen
 
-## Unveröffentlicht
+## 0.8.0 – 2026-12-23
+
+Zeiten erfassen und abrechnen, und Abos per Assistent pflegen. Update wie gewohnt per Image-Tag `0.8`; zwei neue
+Migrationen (`core` 0011, `timetracking` 0001), das automatische Backup vor dem Update greift.
 
 ### Neu
 
-- **Lieferanten ausblendbar**: Unter Einstellungen → Oberfläche lässt sich „Lieferanten anzeigen“ abschalten
-  (Voreinstellung: an). Menü und Liste heißen dann „Kunden“. Neue Migration (`core`).
 - **Zeiterfassung**: Zeiten pro Kunde mit Datum, Uhrzeit, Tätigkeit und Tags buchen und aus den offenen Einträgen
-  mit deinem Stundensatz einen Rechnungsentwurf erstellen. Neue Migration (`timetracking` 0001).
+  mit deinem Stundensatz einen Rechnungsentwurf erstellen.
 - **MCP: wiederkehrende Rechnungen und Ausgaben** auflisten, anlegen, ändern und pausieren (neue Berechtigungen
   `recurring:read` und `recurring:write`). Automatischer Versand lässt sich so nicht einschalten; Serien, die schon
   automatisch versenden, können nur pausiert werden.
+- **Lieferanten ausblendbar**: Unter Einstellungen → Oberfläche lässt sich „Lieferanten anzeigen“ abschalten
+  (Voreinstellung: an). Menü und Liste heißen dann „Kunden“.
+
+## 0.7.0 – 2026-12-23
+
+Skontio verschickt jetzt Rundnachrichten an Kunden, und mehrere Sicherheitslücken in Abhängigkeiten sind behoben –
+bitte zügig aktualisieren. Update wie gewohnt per Image-Tag `0.7`; eine neue Migration (`mail` 0002), das
+automatische Backup vor dem Update greift.
+
+### Neu
+
 - **Rundnachricht**: Eine E-Mail an ausgewählte oder alle Kunden. Jeder bekommt eine eigene Mail mit Anrede
-  (`{name}`) und dem Logo der Standardvorlage, verschickt vom Worker; mit Testmail, Rückfrage vor dem Senden und
-  Versandstand je Empfänger. Anhänge, eine eigene HTML-Datei als
-  Mail und eine Liste aller bisherigen Rundnachrichten. Kunden bekommen
-  im Formular Tags, und Rundnachrichten lassen sich an alle mit einem Tag schicken. Neue Migration (`mail` 0002).
+  (`{name}`) und dem Logo der Standardvorlage, verschickt vom Worker. Mit Anhängen oder eigener HTML-Datei,
+  Entwurf und Testmail vor dem Senden, Versandstand je Empfänger und Liste aller bisherigen Rundnachrichten.
+- **Kunden-Tags** lassen sich im Kundenformular pflegen; Rundnachrichten gehen auch an alle mit einem Tag.
+
+### Sicherheit
+
+- Django 6.1.4, pypdf 7.4.2, sqlparse 0.6.1 und brotlicffi aktualisiert; sie beheben bekannte Schwachstellen.
+  Pillow CVE-2026-137940 hat noch keinen Fix (die betroffene Funktion wird nicht genutzt).
 
 ## 0.6.0 – 2026-11-25
 
