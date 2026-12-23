@@ -132,3 +132,24 @@ def test_tags_are_set_on_the_customer_and_pick_the_recipients(shop, client):
     message = {"subject": "Hosting", "body": "Hallo", "tags": [tag.pk]}
     assert client.post("/rundnachrichten/neu/", message).status_code == 302
     assert [r.email for r in BroadcastRecipient.objects.all()] == ["a@kunde.example"]
+
+
+def test_preview_shows_the_html_that_is_sent_but_cannot_act(shop, client):
+    client.force_login(shop.user)
+    html = b'<html><body style="color:red"><h1>Hallo {name}</h1><script>alert(1)</script></body></html>'
+    draft = _draft(shop, [shop.org], html=html)
+    assert f"/rundnachrichten/{draft.pk}/vorschau/" in client.get(f"/rundnachrichten/{draft.pk}/").content.decode()
+    response = client.get(f"/rundnachrichten/{draft.pk}/vorschau/")
+    assert "<h1>Hallo Max Muster</h1>" in response.content.decode()
+    policy = response["Content-Security-Policy"]
+    assert "sandbox" in policy and "default-src 'none'" in policy and "script-src" not in policy
+    assert "frame-ancestors 'self'" in policy and response["X-Frame-Options"] == "SAMEORIGIN"
+
+
+def test_preview_of_a_text_message_uses_the_mail_layout_and_needs_a_login(shop, client):
+    draft = _draft(shop, [shop.org])
+    url = f"/rundnachrichten/{draft.pk}/vorschau/"
+    assert client.get(url).status_code == 302
+    client.force_login(shop.user)
+    page = client.get(url).content.decode()
+    assert "<p>Hallo Max Muster,</p>" in page and "&lt;b&gt;" in page

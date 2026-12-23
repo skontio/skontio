@@ -20,6 +20,12 @@
 {% endif %}
 {% if attachments %}<h2>Anhänge</h2><ul>{% for a in attachments %}
   <li><a href="/rundnachrichten/{{ broadcast.pk }}/datei/{{ a.pk }}/">{{ a.filename }}</a> ({{ a.blob.size|filesizeformat }})</li>{% endfor %}</ul>{% endif %}
+<h2>Vorschau</h2>
+<p class="muted">So kommt die E-Mail an, mit „Max Muster“ anstelle von {% templatetag openbrace %}name{% templatetag closebrace %}.
+  Manche Mailprogramme stellen einzelnes etwas anders dar.</p>
+<iframe class="mail-preview" src="/rundnachrichten/{{ broadcast.pk }}/vorschau/" title="Vorschau der E-Mail" sandbox
+  width="100%" height="600"></iframe>
+<details><summary>Nur-Text-Fassung (für Programme ohne HTML)</summary><p>{{ broadcast.body|linebreaksbr }}</p></details>
 <h2>Empfänger</h2>
 <div class="table-scroll"><table class="list">
   <thead><tr><th>Name</th><th>E-Mail</th><th>Status</th></tr></thead>
@@ -28,8 +34,4 @@
       <td>{% if not broadcast.queued_at %}Entwurf{% elif r.status == "failed" %}<span class="badge danger">fehlgeschlagen</span><br><span class="muted">{{ r.error }}</span>{% else %}{{ r.get_status_display }}{% endif %}</td></tr>
   {% endfor %}</tbody>
 </table></div>
-<h2>Text</h2>
-{% if broadcast.html %}<p class="muted">Versendet wird die HTML-Datei. So sieht die Nur-Text-Fassung aus; das Aussehen
-  zeigt die Testmail.</p>{% endif %}
-<p>{{ broadcast.body|linebreaksbr }}</p>
 {% endblock %}

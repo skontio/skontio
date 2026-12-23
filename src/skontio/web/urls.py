@@ -103,6 +103,7 @@ urlpatterns = [
     path("rundnachrichten/neu/", broadcast.broadcast_edit, name="broadcast_new"),
     path("rundnachrichten/<int:pk>/bearbeiten/", broadcast.broadcast_edit, name="broadcast_edit"),
     path("rundnachrichten/<int:pk>/datei/<int:file_pk>/", broadcast.broadcast_file, name="broadcast_file"),
+    path("rundnachrichten/<int:pk>/vorschau/", broadcast.broadcast_preview, name="broadcast_preview"),
     path("rundnachrichten/<int:pk>/", broadcast.broadcast_detail, name="broadcast_detail"),
     path("zeiten/", time_views.time_overview, name="time_overview"),
     path("zeiten/kunde/<int:pk>/", time_views.time_customer, name="time_customer"),

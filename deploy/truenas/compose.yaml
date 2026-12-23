@@ -67,6 +67,13 @@ services:
       SKONTIO_PUBLIC_URL: https://skontio.example.org
       SKONTIO_SECRET_KEY_FILE: /secrets/secret_key
       SKONTIO_TIME_ZONE: Europe/Berlin
+      # outgoing mail – the worker sends Rundnachrichten, automatic invoices and warnings: same values as above
+      SKONTIO_SMTP_HOST: smtp.example.org
+      SKONTIO_SMTP_PORT: "587"
+      SKONTIO_SMTP_SECURITY: starttls
+      SKONTIO_SMTP_USER: rechnung@example.org
+      SKONTIO_SMTP_PASSWORD_FILE: /secrets/smtp_password
+      SKONTIO_MAIL_FROM: "Skontio <rechnung@example.org>"
       # same database as the web container (only needed with Postgres):
       # SKONTIO_DATABASE_URL: postgres://skontio:PASSWORT@NAS_LAN_IP:5432/skontio
       SKONTIO_BACKUP_AT: "02:30"       # HH:MM local time, "off" disables

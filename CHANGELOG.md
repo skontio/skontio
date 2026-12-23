@@ -1,5 +1,17 @@
 # Änderungen
 
+## Unveröffentlicht
+
+### Neu
+
+- **Rundnachricht mit Vorschau**: Vor dem Senden zeigt die Seite die E-Mail so, wie sie verschickt wird, auch bei
+  eigenen HTML-Dateien.
+
+### Behoben
+
+- Die Compose-Vorlage gab dem Worker weder SMTP-Zugang noch Absender. Wer die Vorlage übernommen hat, ergänzt
+  `SKONTIO_SMTP_*` und `SKONTIO_MAIL_FROM` beim Dienst `skontio-worker`.
+
 ## 0.8.0 – 2026-12-23
 
 Zeiten erfassen und abrechnen, und Abos per Assistent pflegen. Update wie gewohnt per Image-Tag `0.8`; zwei neue

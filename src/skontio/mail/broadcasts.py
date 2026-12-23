@@ -31,6 +31,7 @@ from skontio.mail.services import MAX_MAIL_BYTES, MailError, smtp_configured
 BATCH = 10  # per worker tick (30 s): gentle enough for ordinary SMTP limits
 PLACEHOLDER = "{name}"
 MAX_HTML_BYTES = 2 * 1024 * 1024
+PREVIEW_NAME = "Max Muster"  # stands in for {name} in the preview and the test mail
 DATA_IMAGE = re.compile(r"data:image/(png|jpeg|gif|webp);base64,([A-Za-z0-9+/=\s]+)")
 
 
@@ -112,14 +113,21 @@ def _own_layout(company, text: str) -> str:
     )
 
 
+def _html(broadcast: Broadcast, name: str) -> str:
+    """The HTML part with pictures still as ``data:`` – shared by the mail and the preview."""
+    if broadcast.html:
+        return broadcast.html.replace(PLACEHOLDER, str(escape(name)))
+    return _own_layout(broadcast.company, broadcast.body.replace(PLACEHOLDER, name))
+
+
+def preview_html(broadcast: Broadcast) -> str:
+    return _html(broadcast, PREVIEW_NAME)
+
+
 def build_message(broadcast: Broadcast, *, name: str, email: str, files=None, test=False) -> EmailMultiAlternatives:
     company = broadcast.company
     text = broadcast.body.replace(PLACEHOLDER, name)
-    if broadcast.html:
-        html = broadcast.html.replace(PLACEHOLDER, str(escape(name)))
-    else:
-        html = _own_layout(company, text)
-    html, images = _embed(html)
+    html, images = _embed(_html(broadcast, name))
     message = _Mail(
         subject=f"[Test] {broadcast.subject}" if test else broadcast.subject,
         body=text,
@@ -232,7 +240,7 @@ def send_test(draft: Broadcast, *, email: str) -> None:
     if not email:
         raise MailError("Für die Testmail fehlt eine E-Mail-Adresse (in deinem Konto oder der Firma).")
     try:
-        build_message(draft, name="Max Muster", email=email, test=True).send()
+        build_message(draft, name=PREVIEW_NAME, email=email, test=True).send()
     except (OSError, smtplib.SMTPException) as exc:
         raise MailError(f"Testmail fehlgeschlagen: {exc}") from exc
 
