@@ -92,7 +92,7 @@ def parse_camt053(data: bytes) -> list[Row]:
 
 COLUMNS = {
     "date": ["buchungstag", "buchungsdatum", "buchung", "datum", "date", "booking date", "valutadatum", "wertstellung"],
-    "amount": ["betrag (eur)", "betrag", "amount (eur)", "amount", "umsatz", "betrag in eur"],
+    "amount": ["betrag (eur)", "betrag (€)", "betrag", "amount (eur)", "amount", "umsatz", "betrag in eur"],
     "credit": ["haben", "gutschrift", "eingang"],
     "debit": ["soll", "lastschrift", "ausgang"],
     "counterparty": [
@@ -115,7 +115,15 @@ COLUMNS = {
     "account": ["auftragskonto", "iban auftragskonto", "eigene iban"],
 }
 CURRENCY_NAMES = {"€": "EUR", "EURO": "EUR"}
-MARKERS = {"S": -1, "SOLL": -1, "D": -1, "H": 1, "HABEN": 1, "C": 1}
+MARKERS = {"S": -1, "SOLL": -1, "D": -1, "-": -1, "H": 1, "HABEN": 1, "C": 1, "+": 1}
+
+
+def currency_code(value: str) -> str:
+    """ "€" and "Euro" are EUR; older imports stored them as they were."""
+    value = value.strip().upper()
+    return CURRENCY_NAMES.get(value, value)[:3]
+
+
 DATE_FORMATS = ("%d.%m.%Y", "%d.%m.%y", "%Y-%m-%d", "%d/%m/%Y")
 
 
@@ -184,6 +192,14 @@ def parse_csv(data: bytes) -> list[Row]:
     else:
         raise StatementError("Keine Spalten für Datum und Betrag gefunden – bitte CAMT.053 oder CSV mit Kopfzeile.")
 
+    if columns["marker"] is None:  # older exports: S or H in a column without a heading
+        body = records[start + 1 : start + 1 + MAX_ROWS]
+        for index, name in enumerate(records[start]):
+            values = {r[index].strip().upper() for r in body if index < len(r)} - {""}
+            if not name.strip() and values and values <= {"S", "H"}:
+                columns["marker"] = index
+                break
+
     def cell(record: list[str], key: str) -> str:
         index = columns[key]
         return record[index].strip() if index is not None and index < len(record) else ""
@@ -199,8 +215,7 @@ def parse_csv(data: bytes) -> list[Row]:
             amount = parse_amount(cell(record, "amount"))
         else:
             amount = parse_amount(cell(record, "credit")) - abs(parse_amount(cell(record, "debit")))
-        if columns["marker"] is not None:
-            marker = cell(record, "marker").upper()
+        if columns["marker"] is not None and (marker := cell(record, "marker").upper()):  # empty: own sign
             if marker not in MARKERS:
                 raise StatementError(f"Soll/Haben-Kennzeichen nicht lesbar: {marker[:10]!r}")
             amount = abs(amount) * MARKERS[marker]
@@ -208,9 +223,7 @@ def parse_csv(data: bytes) -> list[Row]:
             Row(
                 booked_on=parse_date(cell(record, "date")),
                 amount=amount,
-                currency=CURRENCY_NAMES.get(cell(record, "currency").upper(), cell(record, "currency") or "EUR")[
-                    :3
-                ].upper(),
+                currency=currency_code(cell(record, "currency") or "EUR"),
                 counterparty=cell(record, "counterparty")[:200],
                 iban=cell(record, "iban").replace(" ", "")[:34],
                 purpose=cell(record, "purpose")[:500],
@@ -303,9 +316,19 @@ _IBAN = re.compile(r"[A-Z]{2}\d{2}[A-Z0-9]{10,30}")
 OWN_ACCOUNT_COLUMNS = ["auftragskonto", "iban auftragskonto", "eigene iban", "konto", "kontonummer", "account"]
 
 
+def _checksum_ok(iban: str) -> bool:
+    return int("".join(str(int(c, 36)) for c in iban[4:] + iban[:4])) % 97 == 1
+
+
 def _iban_in(value: str) -> str:
     match = _IBAN.search(value.replace(" ", "").upper())
-    return match.group(0)[:34] if match else ""
+    if not match:
+        return ""
+    found = match.group(0)[:34]
+    # MT940 writes the currency right behind the IBAN
+    if found[-3:] in ("EUR", "USD", "CHF", "GBP") and not _checksum_ok(found) and _checksum_ok(found[:-3]):
+        return found[:-3]
+    return found
 
 
 def own_account(data: bytes) -> str:

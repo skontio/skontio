@@ -20,7 +20,7 @@ class Command(BaseCommand):
         for uri in redirect_uris:
             url = urlparse(uri)
             loopback = url.scheme == "http" and url.hostname in ("127.0.0.1", "localhost", "::1") and not url.username
-            if not (url.scheme == "https" or loopback):
+            if not ((url.scheme == "https" and url.hostname) or loopback):
                 raise CommandError(f"Redirect-URI muss https sein (oder Loopback): {uri}")
         users = get_user_model().objects
         user = users.filter(username=owner).first() if owner else users.filter(is_staff=True).order_by("pk").first()

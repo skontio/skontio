@@ -103,7 +103,7 @@ class UpdateInput(Input):
 
 
 # what of a customer ends up on a document
-BUYER_FIELDS = ("name", "street", "postcode", "city", "country", "vat_id", "email", "buyer_reference")
+BUYER_FIELDS = ("kind", "name", "street", "postcode", "city", "country", "vat_id", "email", "buyer_reference")
 
 
 @tool(

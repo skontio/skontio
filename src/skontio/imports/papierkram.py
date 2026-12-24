@@ -84,6 +84,7 @@ class Report:
     errors: list[str] = field(default_factory=list)
     not_imported: dict[str, int] = field(default_factory=dict)
     numbering: list[str] = field(default_factory=list)
+    cancelled: dict[str, list[str]] = field(default_factory=dict)  # not imported, but their numbers are used
 
     @property
     def ok(self) -> bool:
@@ -323,6 +324,7 @@ def _documents(company, rows, doc_type, customers, items, report) -> dict[str, D
             report.warnings.append(f"{where}: Typ „{row.get('Typ')}“ wird nicht übernommen")
             continue
         if "storniert" in status:
+            report.cancelled.setdefault(doc_type, []).append(number)
             report.warnings.append(f"{where}: storniert – nicht übernommen")
             continue
         draft = status == "entwurf" or number.lower() in ("", "entwurf")
@@ -500,6 +502,7 @@ def _continue_numbering(company, report) -> None:
 
     for doc_type, label in ((Document.Type.INVOICE, "Rechnungen"), (Document.Type.QUOTE, "Angebote")):
         numbers = Document.objects.filter(company=company, doc_type=doc_type, imported_from=SOURCE)
-        advance(doc_type, list(numbers.values_list("number", flat=True)), label, set_pattern=True)
+        used = list(numbers.values_list("number", flat=True))
+        advance(doc_type, used + report.cancelled.get(doc_type, []), label, set_pattern=True)
     numbers = list(Customer.objects.filter(company=company).values_list("number", flat=True))
     advance(CUSTOMER_SEQUENCE, numbers, "Kunden", set_pattern=False)

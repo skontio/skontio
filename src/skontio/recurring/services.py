@@ -26,6 +26,7 @@ from skontio.documents.models import INVOICE_TYPES, Document
 from skontio.documents.services import DocumentError, add_line, create_draft, finalize
 from skontio.mail.models import MailLog
 from skontio.mail.services import MailError, default_message, send_document
+from skontio.payments.services import open_amount
 from skontio.recurring.models import RecurringInvoice, RecurringLine, RecurringRun
 from skontio.tax.engine import TaxTreatment
 
@@ -323,13 +324,15 @@ def retry_failed(*, now=None) -> int:
     for run in runs:
         sent = MailLog.objects.filter(document=run.document, status=MailLog.Status.SENT).exists()
         cancelled = Document.objects.filter(parent=run.document, doc_type=Document.Type.CANCELLATION).exists()
-        if sent or cancelled:
+        paid = run.document.status == Document.Status.FINALIZED and open_amount(run.document) <= 0
+        if sent or cancelled or paid:
             RecurringRun.objects.filter(pk=run.pk).update(send_failed_at=None, sending_since=None)
             continue
-        # paused or switched to manual: not now, but not forgotten either
-        if not (run.recurring.active and run.recurring.auto_send):
+        if not run.recurring.active:
             RecurringRun.objects.filter(pk=run.pk).update(send_failed_at=now)  # the week starts when resumed
             continue
+        if not run.recurring.auto_send:
+            continue  # sent by hand now; the week runs out
         if run.send_failed_at < now - dt.timedelta(days=RETRY_DAYS):
             continue
         tried += 1

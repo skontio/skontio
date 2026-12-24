@@ -69,12 +69,15 @@ def _state(invoice: Document, configured: list[DunningLevel], today: dt.date) ->
     amount = open_amount(invoice)
     if amount <= 0 or invoice.due_date is None or invoice.due_date >= today:
         return None
-    notices = sorted(invoice.dunning_notices.all(), key=lambda n: n.level)
+    notices = sorted(invoice.dunning_notices.all(), key=lambda n: (n.level, n.pk))
     last = notices[-1] if notices else None
     by_level = {level.level: level for level in configured}
     next_level = by_level.get(last.level + 1 if last else 1)
     due_on = None
-    if next_level is not None:
+    if last is not None and last.sent_at is None and amount < last.open_amount and last.level in by_level:
+        # part of it was paid before the letter went out: write it again, on the same level
+        next_level, due_on = by_level[last.level], last.pay_by
+    elif next_level is not None:
         start = last.issued_on if last else invoice.due_date
         due_on = start + dt.timedelta(days=next_level.days_after)
     return Candidate(invoice, amount, (today - invoice.due_date).days, next_level, due_on, last)

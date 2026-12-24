@@ -660,7 +660,8 @@ def _seal(
             raise DocumentError(problem)
         try:
             number = allocate_number(document.company, sequence, document.issue_date)
-            imported = Document.objects.filter(company=document.company).exclude(imported_from="")
+            shared = [t for t in Type if SEQUENCE_TYPE.get(t, t) == sequence]
+            imported = Document.objects.filter(company=document.company, doc_type__in=shared).exclude(imported_from="")
             while imported.filter(number=number).exists():  # e.g. RE-2026-0001 taken over from another program
                 number = allocate_number(document.company, sequence, document.issue_date)
         except NumberingError as exc:
@@ -792,14 +793,16 @@ def cancel_invoice(invoice: Document, *, issue_date: dt.date, reason: str, creat
     invoice = Document.objects.select_related("company", "customer").get(pk=invoice.pk)
     if invoice.doc_type not in INVOICE_TYPES or invoice.status != Document.Status.FINALIZED:
         raise DocumentError("Nur festgeschriebene Rechnungen können storniert werden")
-    if final := _active_final_invoice(invoice):
-        raise DocumentError(
-            f"Abschlagsrechnung {invoice.number} ist in der Schlussrechnung {final.number} abgezogen – "
-            "zuerst die Schlussrechnung stornieren"
-        )
     if not reason.strip():
         raise DocumentError("Für einen Storno ist ein Grund anzugeben")
     with transaction.atomic():
+        # lock first: a Schlussrechnung being finalized right now locks its partial invoices too
+        Document.objects.select_for_update().get(pk=invoice.pk)
+        if final := _active_final_invoice(invoice):
+            raise DocumentError(
+                f"Abschlagsrechnung {invoice.number} ist in der Schlussrechnung {final.number} abgezogen – "
+                "zuerst die Schlussrechnung stornieren"
+            )
         if Document.objects.filter(parent=invoice, doc_type=Type.CANCELLATION).exists():
             raise DocumentError(f"Rechnung {invoice.number} ist bereits storniert")
         storno = Document.objects.create(
@@ -919,25 +922,53 @@ def _standing_invoices(root: Document) -> list[Document]:
     return found
 
 
+def _counted(document: Document, net: Decimal) -> Decimal:
+    """What counts against the order. A tax status correction that keeps the gross amount raises the net amount
+    without billing anything more, so a replacement counts no higher than what it replaces."""
+    old = document.replaces
+    if old is None or net > old.gross_total + Decimal("0.05"):  # more than any correction can produce
+        return net
+    return min(net, _counted(old, old.net_total))
+
+
 def _net_billed(document: Document) -> Decimal:
     """What this invoice adds: its amount without what a Schlussrechnung deducts."""
-    return document.net_total - sum((d.net_amount for d in document.deductions.all()), Decimal(0))
-
-
-def _draft_net(document: Document) -> Decimal:
-    net = sum(
-        (money(line.quantity * line.unit_price * (1 - line.discount_percent / 100)) for line in document.lines.all()),
-        Decimal(0),
-    )
-    net = money(net * (1 - Decimal(document.document_discount_percent) / 100))
+    net = _counted(document, document.net_total)
     return net - sum((d.net_amount for d in document.deductions.all()), Decimal(0))
 
 
+def _draft_net(document: Document) -> Decimal | None:
+    """Net total of a draft, rounded exactly as finalizing will do it (the net amount does not depend on tax)."""
+    inputs = [
+        LineInput(line.quantity, line.unit_price, ResolvedTax("S", Decimal(0)), line.discount_percent)
+        for line in document.lines.all()
+    ]
+    try:
+        net = calculate(inputs, document_discount_percent=document.document_discount_percent).tax_basis_total
+    except (TaxError, ArithmeticError):
+        return None  # reported by the other checks
+    return _counted(document, net) - sum((d.net_amount for d in document.deductions.all()), Decimal(0))
+
+
+def _ordered(root: Document) -> tuple[Decimal | None, str]:
+    """What was ordered: the latest order confirmation of the quote, otherwise the quote itself."""
+    confirmation = (
+        Document.objects.filter(parent=root, doc_type=Type.ORDER_CONFIRMATION, status=Document.Status.FINALIZED)
+        .order_by("-pk")
+        .first()
+    )
+    basis = confirmation or root
+    return basis.net_total, basis.number
+
+
 def _overbilled_problem(document: Document) -> str | None:
-    """An order must not be billed twice. A single invoice may exceed its quote (extra work), but not together
-    with others; a partial invoice never."""
+    """An order must not be billed twice. A single invoice may exceed it (extra work), but not together with
+    others; a partial invoice never."""
     root = _order_root(document)
-    if root is None or root.net_total is None:
+    if root is None:
+        return None
+    ordered, number = _ordered(root)
+    if ordered is None:
         return None
     others = [d for d in _standing_invoices(root) if d.pk != document.pk]
     if document.doc_type == Type.FINAL_INVOICE:
@@ -946,12 +977,16 @@ def _overbilled_problem(document: Document) -> str | None:
             return None
     elif not others and document.doc_type != Type.PARTIAL_INVOICE:
         return None
-    total = sum((_net_billed(d) for d in others), Decimal(0)) + _draft_net(document)
-    if total <= root.net_total + Decimal("0.05"):  # cents from rounding thirds
+    wanted = _draft_net(document)
+    if wanted is None:
+        return None
+    total = sum((_net_billed(d) for d in others), Decimal(0)) + wanted
+    if total <= ordered + Decimal("0.05"):  # cents from rounding thirds
         return None
     return (
-        f"Die Rechnungen zu {root.number} würden zusammen {total.quantize(CENT)} € netto ergeben, "
-        f"beauftragt sind {root.net_total} €"
+        f"Die Rechnungen zu {number} würden zusammen {total.quantize(CENT)} € netto ergeben, "
+        f"beauftragt sind {ordered} €. Zusätzliche Leistungen bitte in einer Rechnung ohne Bezug auf das "
+        "Angebot abrechnen."
     )
 
 

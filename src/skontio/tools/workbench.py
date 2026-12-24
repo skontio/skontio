@@ -5,6 +5,7 @@ Bewusst nicht dabei: festschreiben, versenden, Zahlungen buchen, Firmendaten än
 
 from __future__ import annotations
 
+import re
 from typing import Annotated
 
 from pydantic import Field
@@ -77,9 +78,14 @@ IBAN_LENGTHS = dict(
     (entry[:2], int(entry[2:]))
     for entry in (
         "AD24 AT20 BE16 BG22 CH21 CY28 CZ24 DE22 DK18 EE20 ES24 FI18 FR27 GB22 GI23 GR27 HR21 HU28 IE22 IS26 "
-        "IT27 LI21 LT20 LU20 LV21 MC27 MT31 NL18 NO15 PL28 PT25 RO24 SE24 SI19 SK24 SM27 TR26"
+        "IT27 LI21 LT20 LU20 LV21 MC27 MT31 NL18 NO15 PL28 PT25 RO24 SE24 SI19 SK24 SM27 TR26 "
+        "AE23 AL28 AZ28 BA20 BH22 BR29 BY28 CR22 DO28 EG29 FO18 GE22 GL18 GT28 IL23 IQ23 IS26 JO30 KW30 KZ20 "
+        "LB28 LC32 LY25 MD24 ME22 MK19 MR27 MU30 PK24 PS29 QA29 RS22 SA24 SC31 SV28 TL23 TN24 UA29 VA22 VG24 XK20"
     ).split()
 )
+
+
+IBAN_SHAPE = re.compile(r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,3})?\b")
 
 
 def mask_ibans(text: str) -> str:
@@ -99,7 +105,8 @@ def mask_ibans(text: str) -> str:
         position += 1
     for start, end in reversed(spans):
         text = text[:start] + "[IBAN]" + text[end:]
-    return text
+    # cut off or mistyped: the check digits fail, but it still looks like one (15 characters is the shortest IBAN)
+    return IBAN_SHAPE.sub(lambda m: "[IBAN]" if len(m.group().replace(" ", "")) >= 15 else m.group(), text)
 
 
 @tool(name="bank_open", title="Offene Bankumsätze", scope="reports:read", input_model=BankInput)
@@ -116,7 +123,7 @@ def bank_open(ctx, args: BankInput) -> Out:
             {
                 "booked_on": tx.booked_on.isoformat(), "amount": number(tx.amount),
                 "purpose": untrusted(mask_ibans(tx.purpose), 140),
-                "counterparty": None if ctx.pseudonymise_persons else untrusted(tx.counterparty),
+                "counterparty": None if ctx.pseudonymise_persons else untrusted(mask_ibans(tx.counterparty)),
                 "suggestions": [
                     {"invoice": s.target.number, "amount": number(s.amount), "reason": s.reason}
                     for s in suggestions(tx) if isinstance(s.target, Document)

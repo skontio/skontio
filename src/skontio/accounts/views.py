@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import time
+import unicodedata
 
 from django.conf import settings
 from django.contrib.auth import get_user_model, login, logout
@@ -32,7 +33,8 @@ TOO_MANY = "Zu viele Fehlversuche. Bitte in 15 Minuten erneut versuchen."
 
 
 def _failure_keys(request: HttpRequest, username: str) -> list[str]:
-    return [f"local-login-fail:ip:{client_ip(request)}", f"local-login-fail:user:{username.strip().lower()[:150]}"]
+    name = unicodedata.normalize("NFKC", username).strip().casefold()[:150]  # as the login form reads it
+    return [f"local-login-fail:ip:{client_ip(request)}", f"local-login-fail:user:{name}"]
 
 
 def _count_failure(keys: list[str]) -> int:
@@ -51,7 +53,13 @@ def _count_failure(keys: list[str]) -> int:
 def _locked_out(keys: list[str]) -> bool:
     """Count first, check the password afterwards: parallel requests must not all pass the limit.
     A successful attempt is given back with ``_refund``."""
-    return _count_failure(keys) > LOCAL_LOGIN_FAILURES
+    counted: list[str] = []
+    for key in keys:  # the address first: once it is locked, nothing else is written
+        counted.append(key)
+        if _count_failure([key]) > LOCAL_LOGIN_FAILURES:
+            _refund(counted)  # a refused request is no attempt, neither for the address nor for the name
+            return True
+    return False
 
 
 def _refund(keys: list[str]) -> None:
