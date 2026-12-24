@@ -5,6 +5,7 @@ Bewusst nicht dabei: festschreiben, versenden, Zahlungen buchen, Firmendaten än
 
 from __future__ import annotations
 
+import re
 from typing import Annotated
 
 from pydantic import Field
@@ -15,7 +16,7 @@ from skontio.banking.services import suggestions
 from skontio.documents.models import Document
 from skontio.tools.inputs import Input, Limit
 from skontio.tools.registry import Out, ToolError, tool
-from skontio.tools.views import customer_view, number
+from skontio.tools.views import customer_view, number, untrusted
 
 AI_ORIGINS = {Document.Origin.MCP, Document.Origin.ASSISTANT}
 
@@ -71,6 +72,9 @@ class BankInput(Input):
     limit: Limit = 20
 
 
+IBAN = re.compile(r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,3})?\b")
+
+
 @tool(name="bank_open", title="Offene Bankumsätze", scope="reports:read", input_model=BankInput)
 def bank_open(ctx, args: BankInput) -> Out:
     """Bankumsätze ohne Zuordnung mit Datum, Betrag, Verwendungszweck und passenden offenen Rechnungen.
@@ -81,8 +85,9 @@ def bank_open(ctx, args: BankInput) -> Out:
     return Out({
         "transactions": [
             {
-                "booked_on": tx.booked_on.isoformat(), "amount": number(tx.amount), "purpose": tx.purpose[:140],
-                "counterparty": "" if ctx.pseudonymise_persons else tx.counterparty,
+                "booked_on": tx.booked_on.isoformat(), "amount": number(tx.amount),
+                "purpose": untrusted(IBAN.sub("[IBAN]", tx.purpose), 140),
+                "counterparty": None if ctx.pseudonymise_persons else untrusted(tx.counterparty),
                 "suggestions": [
                     {"invoice": s.target.number, "amount": number(s.amount), "reason": s.reason}
                     for s in suggestions(tx) if isinstance(s.target, Document)

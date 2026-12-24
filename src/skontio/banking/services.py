@@ -16,7 +16,6 @@ from decimal import Decimal
 
 from django.db import transaction
 from django.db.models import Q
-from django.utils import timezone
 
 from skontio.audit.services import record
 from skontio.banking.models import BankAccount, BankRule, BankTransaction
@@ -244,14 +243,15 @@ def auto_match(company, *, transactions=None) -> int:
     )
     booked = 0
     for tx in open_tx.order_by("booked_on", "pk"):
-        numbered = [inv for inv in invoices if _number_in(inv.number, tx.purpose)]
+        same_currency = [inv for inv in invoices if inv.currency == (tx.currency or inv.currency)]
+        numbered = [inv for inv in same_currency if _number_in(inv.number, tx.purpose)]
         if numbered:  # the payer named an invoice: only that rule applies
             matches = [inv for inv in numbered if open_amount(inv) == tx.amount]
             target, rule = (matches[0], "number") if len(matches) == 1 else (None, "")
         else:
             oldest = _oldest_open_of_payer(company, normalise_iban(tx.iban)) if tx.iban else None
             target, rule = (oldest, "standing_order") if oldest and open_amount(oldest) == tx.amount else (None, "")
-        if target is None:
+        if target is None or target.currency != (tx.currency or target.currency):
             continue
         with transaction.atomic():
             book_payment(tx, target, user=None)
@@ -271,7 +271,8 @@ def unmatch(tx: BankTransaction, *, user=None) -> None:
         raise BankingError("Dieser Umsatz ist keiner Rechnung zugeordnet.")
     with transaction.atomic():
         payment = tx.payment
-        reverse_payment(payment, reason="Zuordnung des Bankumsatzes zurückgenommen", on=timezone.localdate(),
+        # dated like the booking it takes back, so that the income of that year is right again
+        reverse_payment(payment, reason="Zuordnung des Bankumsatzes zurückgenommen", on=payment.received_on,
                         created_by=user)  # fmt: skip
         tx.payment, tx.auto_matched = None, False
         tx.save(update_fields=["payment", "auto_matched"])

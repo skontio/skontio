@@ -7,6 +7,8 @@
 </div>
 <p class="muted">Vorlage für {{ recurring.customer.name }}. Änderungen gelten ab der nächsten erzeugten Rechnung; bereits
    erzeugte Rechnungen bleiben unverändert.</p>
+{% if recurring.ai_review_required %}<p class="card">Diese Serie wurde von einer KI angelegt oder geändert. Ihre Entwürfe brauchen
+  eine Prüfung, bis du sie hier geprüft und gespeichert hast.</p>{% endif %}
 <form method="post" class="card form grid2">
   {% csrf_token %}
   {% include "web/_fields.html" %}

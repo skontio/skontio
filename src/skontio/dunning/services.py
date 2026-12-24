@@ -205,7 +205,11 @@ def default_mail(notice: DunningNotice) -> tuple[str, str]:
 
 def send_notice(notice: DunningNotice, *, to: list[str], subject: str, body: str, user=None):
     """E-mail the letter together with the invoice PDF; logged like any document mail."""
-    invoice = notice.invoice
+    invoice = Document.objects.get(pk=notice.invoice_id)  # paid or cancelled since the letter was made?
+    if invoice.children.filter(doc_type=Document.Type.CANCELLATION).exists():
+        raise DunningError(f"Rechnung {invoice.number} ist storniert – keine Mahnung versenden")
+    if open_amount(invoice) <= 0:
+        raise DunningError(f"Rechnung {invoice.number} ist bezahlt – keine Mahnung versenden")
     files = [(f"{notice.number}.pdf", load(notice.blob), "application/pdf")]
     pdf = invoice.renditions.filter(blob__mime="application/pdf").select_related("blob").first()
     if pdf:

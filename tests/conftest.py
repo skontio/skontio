@@ -7,6 +7,17 @@ def _isolated_archive(tmp_path, settings):
     settings.ARCHIVE_DIR = tmp_path / "archive"
 
 
+@pytest.fixture(autouse=True)
+def _isolated_cache(tmp_path, settings):
+    """Rate limit counters must not leak from one test (or test run) into the next."""
+    settings.CACHES = {
+        "default": {
+            "BACKEND": "django.core.cache.backends.filebased.FileBasedCache",
+            "LOCATION": str(tmp_path / "cache"),
+        }
+    }
+
+
 ALL_MCP_SCOPES = frozenset(
     "catalog:read catalog:write customers:read customers:write "
     "drafts:read drafts:write documents:read reports:read recurring:read recurring:write time:read time:write".split()

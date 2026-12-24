@@ -35,7 +35,7 @@ from skontio.documents.models import (
 )
 from skontio.documents.renditions import RenditionError, create_renditions, render_preview_pdf
 from skontio.numbering.models import NumberSequence
-from skontio.numbering.services import allocate_number
+from skontio.numbering.services import NumberingError, allocate_number
 from skontio.tax.engine import (
     CENT,
     LineInput,
@@ -106,7 +106,24 @@ class DocumentError(ValueError):
     """A business rule prevents the requested document operation."""
 
 
+class SupplierOnlyError(DocumentError):
+    """Names the customer for people in the web interface; AI clients get the number (see tools.registry)."""
+
+    def __init__(self, customer):
+        self.number = customer.number
+        super().__init__(
+            f"{customer.name} ist nur als Lieferant angelegt – bitte die Rolle auf „Kunde und Lieferant“ ändern"
+        )
+
+
 # --- drafts -----------------------------------------------------------------------------------
+
+
+def _later(day: dt.date, days: int) -> dt.date:
+    try:
+        return day + dt.timedelta(days=days)
+    except OverflowError as exc:
+        raise DocumentError("Das Datum liegt außerhalb des Kalenders") from exc
 
 
 def create_draft(
@@ -128,18 +145,16 @@ def create_draft(
     if customer is not None and customer.company_id != company.pk:
         raise DocumentError("Der Kunde gehört nicht zu dieser Firma")
     if customer is not None and customer.role == "supplier":
-        raise DocumentError(
-            f"{customer.name} ist nur als Lieferant angelegt – bitte die Rolle auf „Kunde und Lieferant“ ändern"
-        )
+        raise SupplierOnlyError(customer)
     if service_date and service_period:
         raise DocumentError("Entweder Leistungsdatum oder Leistungszeitraum angeben, nicht beides")
     period_start, period_end = service_period or (None, None)
     if period_start and period_end and period_end < period_start:
         raise DocumentError("Der Leistungszeitraum endet vor seinem Beginn")
     if doc_type in INVOICE_TYPES and due_date is None and customer is not None:
-        due_date = issue_date + dt.timedelta(days=customer.effective_payment_terms_days())
+        due_date = _later(issue_date, customer.effective_payment_terms_days())
     if doc_type == Type.QUOTE and valid_until is None:
-        valid_until = issue_date + dt.timedelta(days=DEFAULT_QUOTE_VALIDITY_DAYS)
+        valid_until = _later(issue_date, DEFAULT_QUOTE_VALIDITY_DAYS)
     if language is None:
         language = normalise_language(customer.language if customer is not None else None)
     elif language not in LANGUAGES:
@@ -472,11 +487,20 @@ def _line_inputs(document: Document, regime: Regime) -> tuple[list[DocumentLine]
     return lines, inputs
 
 
+MAX_AMOUNT = Decimal(10) ** 12  # the database columns hold 14 digits, 2 of them cents
+
+
 def _calculate(document: Document, inputs: list[LineInput]) -> Totals:
+    too_large = "Der Betrag ist zu groß"
     try:
-        return calculate(inputs, document_discount_percent=document.document_discount_percent)
+        totals = calculate(inputs, document_discount_percent=document.document_discount_percent)
     except TaxError as exc:
         raise DocumentError(str(exc)) from exc
+    except ArithmeticError as exc:
+        raise DocumentError(too_large) from exc
+    if any(abs(v) >= MAX_AMOUNT for v in (totals.grand_total, *(line.net_amount for line in totals.lines))):
+        raise DocumentError(too_large)
+    return totals
 
 
 def preview_totals(document: Document) -> Totals:
@@ -521,6 +545,32 @@ def _buyer_data(customer) -> dict:
     return {f: getattr(customer, f) for f in fields}
 
 
+def _later_year_problem(document: Document) -> str | None:
+    """A number for a later year would close the current one for good (see allocate_number) – only relevant
+    where the counter starts again every year."""
+    if document.issue_date.year <= timezone.localdate().year:
+        return None
+    sequence = SEQUENCE_TYPE.get(Type(document.doc_type), Type(document.doc_type))
+    seq = NumberSequence.objects.filter(company=document.company, doc_type=sequence).first()
+    if seq is not None and seq.reset == NumberSequence.Reset.NEVER:
+        return None
+    return (
+        f"Das Belegdatum liegt im Jahr {document.issue_date.year}. Festschreiben ist erst dann möglich, "
+        "sonst lassen sich für das laufende Jahr keine Nummern mehr vergeben."
+    )
+
+
+def draft_fingerprint(document: Document) -> str:
+    """Changes whenever the draft does: the review button confirms exactly what was on the screen."""
+    fields = [f.attname for f in Document._meta.concrete_fields if not f.name.startswith("ai_review")]
+    state = [
+        list(Document.objects.filter(pk=document.pk).values_list(*fields)),
+        list(DocumentLine.objects.filter(document=document).order_by("position", "pk").values_list()),
+        list(PrepaymentDeduction.objects.filter(document=document).order_by("pk").values_list()),
+    ]
+    return hashlib.sha256(repr(state).encode("utf-8", "replace")).hexdigest()
+
+
 def validation_problems(document: Document) -> list[str]:
     """Everything that would block finalizing, as readable messages (also used by draft_validate)."""
     problems: list[str] = []
@@ -543,6 +593,10 @@ def validation_problems(document: Document) -> list[str]:
             problems.append("IBAN der eigenen Firma fehlt (Zahlungsangaben der E-Rechnung)")
     if not document.lines.exists():
         problems.append("Das Dokument hat keine Positionen")
+    if problem := _later_year_problem(document):
+        problems.append(problem)
+    if document.doc_type == Type.PARTIAL_INVOICE and (problem := _overbilled_problem(document)):
+        problems.append(problem)
     if document.doc_type == Type.FINAL_INVOICE:
         problems += _deduction_problems(document)
     return problems
@@ -601,7 +655,12 @@ def _seal(
         NumberSequence.objects.get_or_create(
             company=document.company, doc_type=sequence, defaults={"pattern": DEFAULT_PATTERNS[sequence]}
         )
-        number = allocate_number(document.company, sequence, document.issue_date)
+        if problem := _later_year_problem(document):
+            raise DocumentError(problem)
+        try:
+            number = allocate_number(document.company, sequence, document.issue_date)
+        except NumberingError as exc:
+            raise DocumentError(str(exc)) from exc
     document.number = number
     document.status = Document.Status.FINALIZED
     document.locked_at = timezone.now()
@@ -695,6 +754,11 @@ def convert_quote_to_invoice(
     idempotency_key: str = "",
 ) -> Document:
     quote = _require_basis(quote)  # never trust stale objects
+    if partials := _billed_partials(quote):
+        raise DocumentError(
+            f"Zu {quote.number} gibt es schon Abschlagsrechnungen ({', '.join(p.number for p in partials)}) – "
+            "bitte eine Schlussrechnung erstellen, sie zieht diese ab"
+        )
     with transaction.atomic():
         invoice = create_draft(
             quote.company,
@@ -822,6 +886,26 @@ def amount_due(document: Document) -> Decimal:
 
 def _is_cancelled(document: Document) -> bool:
     return document.children.filter(doc_type=Type.CANCELLATION).exists()
+
+
+def _billed_partials(quote: Document) -> list[Document]:
+    partials = Document.objects.filter(parent=quote, doc_type=Type.PARTIAL_INVOICE, status=Document.Status.FINALIZED)
+    return [p for p in partials if not _is_cancelled(p)]
+
+
+def _overbilled_problem(partial: Document) -> str | None:
+    quote = partial.parent
+    if quote is None or quote.net_total is None:
+        return None
+    lines = partial.lines.all()
+    wanted = sum((line.quantity * line.unit_price * (1 - line.discount_percent / 100) for line in lines), Decimal(0))
+    billed = sum((p.net_total for p in _billed_partials(quote) if p.pk != partial.pk), Decimal(0))
+    if billed + wanted <= quote.net_total + Decimal("0.05"):  # cents from rounding thirds
+        return None
+    return (
+        f"Die Abschlagsrechnungen zu Angebot {quote.number} würden zusammen "
+        f"{(billed + wanted).quantize(CENT)} € netto ergeben, das Angebot lautet über {quote.net_total} €"
+    )
 
 
 def _active_final_invoice(partial: Document) -> Document | None:

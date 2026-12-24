@@ -179,6 +179,10 @@ def save_draft(
     remove=(),
 ) -> Broadcast:
     """Create or change a draft. ``files`` are (name, content) pairs, ``remove`` attachment ids."""
+    if draft is not None and draft.pk:
+        draft = Broadcast.objects.select_for_update().filter(pk=draft.pk).first()  # not what an old tab loaded
+        if draft is None:
+            raise MailError("Diese Nachricht gibt es nicht mehr")
     if draft is not None and (draft.company_id != company.pk or draft.queued_at):
         raise MailError("Diese Nachricht lässt sich nicht mehr ändern")
     draft = draft or Broadcast(company=company, created_by=user)
@@ -229,6 +233,7 @@ def _remove(attachment: BroadcastAttachment) -> None:
 
 @transaction.atomic
 def discard(draft: Broadcast) -> None:
+    draft = Broadcast.objects.select_for_update().get(pk=draft.pk)
     if draft.queued_at:
         raise MailError("Versendete Nachrichten bleiben erhalten")
     for attachment in draft.attachments.select_related("blob"):

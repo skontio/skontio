@@ -124,7 +124,8 @@ def handle_message(raw: bytes, headers, ctx: ToolContext, *, insufficient_scope)
     """Process one POSTed JSON-RPC message. ``insufficient_scope(scope)`` builds the 403 step-up reply."""
     try:
         message = json.loads(raw or b"")
-    except (json.JSONDecodeError, UnicodeDecodeError):
+        json.dumps(message, ensure_ascii=False).encode()  # lone surrogates could be neither logged nor answered
+    except (ValueError, RecursionError):  # includes JSON and Unicode errors and numbers with too many digits
         return _error(None, PARSE_ERROR, "Parse error", 400)
     if not isinstance(message, dict):
         return _error(None, INVALID_REQUEST, "Genau eine JSON-RPC-Nachricht pro Anfrage (kein Batch)", 400)

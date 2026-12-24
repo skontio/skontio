@@ -169,7 +169,16 @@ def releasable(entry: TimeEntry) -> bool:
         return False
     if document.status == Document.Status.DRAFT:
         return True
+    return _cancelled(document) and not _charged_again(document)
+
+
+def _cancelled(document: Document) -> bool:
     return document.children.filter(doc_type=Document.Type.CANCELLATION, status=Document.Status.FINALIZED).exists()
+
+
+def _charged_again(document: Document) -> bool:
+    """A correction (``replaces``) carries the same hours; as long as one of them stands, they stay billed."""
+    return any(not _cancelled(r) or _charged_again(r) for r in document.replaced_by.all())
 
 
 def release(entry: TimeEntry) -> None:

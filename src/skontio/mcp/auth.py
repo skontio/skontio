@@ -63,7 +63,7 @@ def authenticate_mcp(request: HttpRequest) -> Principal | None:
     checksum = hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
     tokens = get_access_token_model().objects.select_related("user", "application")
     token = tokens.filter(token_checksum=checksum).first()
-    if token is None or not token.is_valid():
+    if token is None or not token.is_valid() or token.user is None or not token.user.is_staff:
         return None
     if not token.resource or not resource_matches_exactly(mcp_resource(), token.resource):
         return None

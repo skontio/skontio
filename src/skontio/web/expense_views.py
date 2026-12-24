@@ -48,7 +48,7 @@ from skontio.taxstatus.models import VatReturn
 from skontio.taxstatus.services import TaxStatusError, regime_for
 from skontio.web.csvexport import csv_safe
 from skontio.web.document_views import _iso_date
-from skontio.web.support import company_view, full_access
+from skontio.web.support import company_view, db_id, full_access
 
 DATE = forms.DateInput(attrs={"type": "date"}, format="%Y-%m-%d")
 VAT_RATES = [("19", "19 %"), ("7", "7 %"), ("0", "0 % / keine USt ausgewiesen")]
@@ -164,7 +164,7 @@ def _save(request, expense: Expense | None):
 def _bank_transaction(request):
     """``?bank=<pk>``: an outgoing bank transaction to prefill from and link to after saving."""
     pk = request.GET.get("bank") or request.POST.get("bank")
-    if not pk or not str(pk).isdigit():
+    if not db_id(pk):
         return None
     tx = BankTransaction.objects.filter(pk=pk, company=request.company, amount__lt=0).first()
     return tx if tx is not None and not tx.done else None
@@ -195,7 +195,7 @@ def _template(request) -> tuple[RecurringExpense, dt.date] | None:
 
 def _pending(request) -> PendingReceipt | None:
     pk = request.GET.get("beleg") or request.POST.get("beleg")
-    if not pk or not str(pk).isdigit():
+    if not db_id(pk):
         return None
     return PendingReceipt.objects.filter(pk=pk, company=request.company, expense__isnull=True).first()
 

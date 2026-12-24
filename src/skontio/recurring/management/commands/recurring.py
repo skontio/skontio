@@ -12,7 +12,10 @@ class Command(BaseCommand):
         today = timezone.localdate()
         total = 0
         for company in Company.objects.all():
-            drafts = generate_due(company, today=today, auto_send=True)
+            failures: list[str] = []
+            drafts = generate_due(company, today=today, auto_send=True, failures=failures)
+            for failure in failures:
+                self.stderr.write(f"{company.name}: nicht angelegt: {failure}")
             total += len(drafts)
             for draft in drafts:
                 period = f"{draft.service_period_start:%d.%m.%Y}–{draft.service_period_end:%d.%m.%Y}"

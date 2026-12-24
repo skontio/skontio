@@ -165,6 +165,14 @@ TEMPLATES = [
 
 DATABASES = {"default": database_from_url(os.environ.get("SKONTIO_DATABASE_URL", "sqlite:///skontio.sqlite3"))}
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
+# login and MCP rate limits must count across all web processes, not once per worker
+CACHES = {
+    "default": {
+        "BACKEND": "django.core.cache.backends.filebased.FileBasedCache",
+        "LOCATION": str(DATA_DIR / "cache"),
+        "OPTIONS": {"MAX_ENTRIES": 10_000},
+    }
+}
 
 LANGUAGE_CODE = "de-de"
 TIME_ZONE = os.environ.get("SKONTIO_TIME_ZONE", "Europe/Berlin")

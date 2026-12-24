@@ -35,7 +35,7 @@ def current_step(now: float | None = None) -> int:
 def verify(secret: str, code: str, *, now: float | None = None, last_used_step: int | None = None) -> int | None:
     """Return the matching time step, or None. A step at or before ``last_used_step`` is a replay."""
     code = code.strip().replace(" ", "")
-    if len(code) != DIGITS or not code.isdigit():
+    if len(code) != DIGITS or not (code.isascii() and code.isdigit()):
         return None
     step = current_step(now)
     for candidate in range(step - WINDOW, step + WINDOW + 1):

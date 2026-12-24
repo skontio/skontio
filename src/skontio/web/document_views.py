@@ -8,6 +8,7 @@ from decimal import Decimal
 from urllib.parse import urlencode
 
 from django.contrib import messages
+from django.db import transaction
 from django.db.models import Q
 from django.http import FileResponse, Http404, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
@@ -35,6 +36,7 @@ from skontio.documents.services import (
     create_final_invoice,
     create_order_confirmation,
     create_partial_invoice,
+    draft_fingerprint,
     eligible_partial_invoices,
     finalize,
     gross_check,
@@ -65,7 +67,7 @@ from skontio.web.forms import (
     SendForm,
 )
 from skontio.web.recurring_views import RecurringForm
-from skontio.web.support import company_view, full_access, is_htmx
+from skontio.web.support import company_view, db_id, full_access, is_htmx
 
 Type = Document.Type
 TYPE_FILTERS = {
@@ -146,6 +148,7 @@ def _lines_context(request, doc: Document, line_form: LineForm | None = None, er
         else {}
     )
     return {
+        "version": draft_fingerprint(doc),
         **_attachment_context(doc),
         "doc": doc,
         "rows": rows,
@@ -331,8 +334,8 @@ def document_list(request):
     if end:
         documents = documents.filter(issue_date__lte=end)
     customer = request.GET.get("kunde", "")
-    if customer.isdigit():
-        documents = documents.filter(customer_id=int(customer))
+    if db_id(customer):
+        documents = documents.filter(customer_id=db_id(customer))
     state = request.GET.get("status", "")
     wanted = STATE_FILTERS.get(state)
     today = timezone.localdate()
@@ -356,7 +359,7 @@ def document_list(request):
     params = {
         k: v for k, v in {"typ": doc_type if doc_type in TYPE_FILTERS else "", "q": query,
                           "von": start.isoformat() if start else "", "bis": end.isoformat() if end else "",
-                          "kunde": customer if customer.isdigit() else "", "status": state if wanted else ""}.items()
+                          "kunde": customer if db_id(customer) else "", "status": state if wanted else ""}.items()
         if v
     }  # fmt: skip
     return render(
@@ -389,19 +392,23 @@ def document_state(doc: Document, today: dt.date) -> str:
 @company_view
 def document_new(request):
     customer = request.GET.get("kunde", "")
-    initial = {"doc_type": request.GET.get("typ", "invoice"), "customer": int(customer) if customer.isdigit() else None}
+    initial = {"doc_type": request.GET.get("typ", "invoice"), "customer": db_id(customer)}
     form = NewDocumentForm(request.POST or None, company=request.company, initial=initial)
     if request.method == "POST" and form.is_valid():
         data = form.cleaned_data
-        doc = create_draft(
-            request.company,
-            Type(data["doc_type"]),
-            data["customer"],
-            issue_date=data["issue_date"],
-            service_date=data["service_date"],
-            created_by=request.user,
-        )
-        return redirect(f"/dokumente/{doc.pk}/")
+        try:
+            doc = create_draft(
+                request.company,
+                Type(data["doc_type"]),
+                data["customer"],
+                issue_date=data["issue_date"],
+                service_date=data["service_date"],
+                created_by=request.user,
+            )
+        except DocumentError as exc:
+            form.add_error(None, str(exc))
+        else:
+            return redirect(f"/dokumente/{doc.pk}/")
     return render(request, "web/documents/new.html", {"form": form})
 
 
@@ -666,7 +673,12 @@ def document_send(request, pk: int):
 def document_review(request, pk: int):
     doc = _document(request, pk)
     try:
-        confirm_ai_review(doc, request.user)
+        with transaction.atomic():
+            doc = Document.objects.select_for_update().get(pk=doc.pk)
+            if request.POST.get("version") != draft_fingerprint(doc):
+                messages.error(request, "Der Entwurf wurde inzwischen geändert – bitte noch einmal prüfen.")
+            else:
+                confirm_ai_review(doc, request.user)
     except DocumentLocked:
         return _locked()
     return redirect(f"/dokumente/{doc.pk}/")

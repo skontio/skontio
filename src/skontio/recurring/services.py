@@ -16,6 +16,7 @@ from decimal import Decimal
 
 from django.conf import settings
 from django.db import IntegrityError, transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from skontio.attachments.services import standard_files
@@ -30,6 +31,7 @@ from skontio.tax.engine import TaxTreatment
 
 log = logging.getLogger(__name__)
 RETRY_DAYS = 7
+STALE_CLAIM = dt.timedelta(hours=1)  # a delivery claimed longer ago died with its process
 
 MAX_CATCH_UP = 24  # never create more than two years of drafts in one go
 
@@ -59,10 +61,13 @@ def issue_date_for(recurring: RecurringInvoice, index: int) -> dt.date:
 
 def next_issue_date(recurring: RecurringInvoice) -> dt.date | None:
     """When the next draft is due, or None when the contract is paused or has ended."""
-    start, _ = period(recurring, recurring.generated)
-    if not recurring.active or (recurring.end_date and start > recurring.end_date):
+    try:
+        start, _ = period(recurring, recurring.generated)
+        if not recurring.active or (recurring.end_date and start > recurring.end_date):
+            return None
+        return issue_date_for(recurring, recurring.generated)
+    except (ValueError, OverflowError):  # a start date at the edge of the calendar
         return None
-    return issue_date_for(recurring, recurring.generated)
 
 
 def due(company, today: dt.date) -> list[RecurringInvoice]:
@@ -110,6 +115,7 @@ def create_from_invoice(
             auto_send=auto_send,
             language=invoice.language,
             template=invoice.template,
+            document_discount_percent=invoice.document_discount_percent,
             intro_text=invoice.intro_text,
             closing_text=invoice.closing_text,
             source=invoice,
@@ -127,6 +133,9 @@ def create_from_invoice(
                 unit_price=line.unit_price,
                 tax_treatment=line.tax_treatment,
                 discount_percent=line.discount_percent,
+                labor_percent=line.labor_percent,
+                gross_unit_price=line.gross_unit_price,
+                group=line.group,
             )
         record(
             "recurring.create",
@@ -139,7 +148,30 @@ def create_from_invoice(
     return recurring
 
 
-def _generate_one(recurring: RecurringInvoice, today: dt.date, user) -> Document | None:
+def _add_series_line(draft: Document, line: RecurringLine) -> None:
+    values = {
+        "text": line.text,
+        "description": line.description,
+        "quantity": line.quantity,
+        "unit_code": line.unit_code,
+        "labor_percent": line.labor_percent,
+        "group": line.group,
+        "tax_treatment": TaxTreatment(line.tax_treatment),
+        "discount_percent": Decimal(line.discount_percent),
+        "item": line.item,
+    }
+    if line.gross_unit_price is not None:
+        try:
+            add_line(draft, gross_unit_price=line.gross_unit_price, **values)
+            return
+        except DocumentError:
+            # no single tax rate for this period: start from the stored net price, a person has to split
+            # the invoice anyway before it can be finalized
+            pass
+    add_line(draft, unit_price=line.unit_price, **values)
+
+
+def _generate_one(recurring: RecurringInvoice, today: dt.date, user, to_send: bool) -> Document | None:
     with transaction.atomic():
         recurring = RecurringInvoice.objects.select_for_update().get(pk=recurring.pk)
         when = next_issue_date(recurring)
@@ -160,22 +192,22 @@ def _generate_one(recurring: RecurringInvoice, today: dt.date, user) -> Document
             intro_text=recurring.intro_text,
             closing_text=recurring.closing_text,
             template=recurring.template,
+            document_discount_percent=recurring.document_discount_percent,
         )
         for line in recurring.lines.all():
-            add_line(
-                draft,
-                text=line.text,
-                description=line.description,
-                quantity=line.quantity,
-                unit_code=line.unit_code,
-                unit_price=line.unit_price,
-                tax_treatment=TaxTreatment(line.tax_treatment),
-                discount_percent=Decimal(line.discount_percent),
-                item=line.item,
-            )
+            _add_series_line(draft, line)
+        if recurring.ai_review_required:
+            draft.ai_review_required = True
+            draft.save(update_fields=["ai_review_required"])
         try:
             with transaction.atomic():
-                RecurringRun.objects.create(recurring=recurring, period_start=start, period_end=end, document=draft)
+                RecurringRun.objects.create(
+                    recurring=recurring,
+                    period_start=start,
+                    period_end=end,
+                    document=draft,
+                    send_failed_at=timezone.now() if to_send else None,
+                )
         except IntegrityError:
             transaction.set_rollback(True)  # this period exists already – drop our draft
             return None
@@ -192,30 +224,45 @@ def _generate_one(recurring: RecurringInvoice, today: dt.date, user) -> Document
     return draft
 
 
-def generate(recurring: RecurringInvoice, *, today: dt.date, user=None) -> list[Document]:
-    """Create all drafts that are due up to ``today`` (catching up missed periods)."""
+def generate(
+    recurring: RecurringInvoice, *, today: dt.date, user=None, to_send: bool = False, into: list | None = None
+) -> list[Document]:
+    """Create all drafts that are due up to ``today`` (catching up missed periods). ``to_send`` marks them as
+    awaiting delivery, so that ``retry_failed`` picks them up if the process dies before they are mailed.
+    ``into`` collects the drafts, so that the caller keeps them when a later period fails."""
     if not recurring.lines.exists():
         raise RecurringError(f"„{recurring.name}“ hat keine Positionen.")
-    drafts = []
+    drafts = [] if into is None else into
     for _ in range(MAX_CATCH_UP):
-        draft = _generate_one(recurring, today, user)
+        draft = _generate_one(recurring, today, user, to_send)
         if draft is None:
             break
         drafts.append(draft)
     return drafts
 
 
-def _mark_delivery(draft: Document, failed_at) -> None:
-    RecurringRun.objects.filter(document=draft).update(send_failed_at=failed_at)
+def _claim(draft: Document) -> RecurringRun | None:
+    """Take the outstanding delivery for this process; None when it is done or another process has it."""
+    now = timezone.now()
+    claimed = (
+        RecurringRun.objects.filter(document=draft, send_failed_at__isnull=False)
+        .filter(Q(sending_since__isnull=True) | Q(sending_since__lt=now - STALE_CLAIM))
+        .update(sending_since=now)
+    )
+    return RecurringRun.objects.get(document=draft) if claimed else None
 
 
-def deliver(recurring: RecurringInvoice, draft: Document, *, notify: bool = True) -> bool:
+def deliver(recurring: RecurringInvoice, draft: Document) -> bool:
     """Finalize a generated draft (if it still is one) and mail it to the customer. On any problem the document
-    stays as far along as it got, the run is marked (``send_failed_at``, retried daily for a week), the failure
-    goes to the audit trail and, with ``notify``, to the admins."""
+    stays as far along as it got, the run stays marked (``send_failed_at``, retried daily for a week), the failure
+    goes to the audit trail and, the first time, to the admins."""
+    run = _claim(draft)
+    if run is None:
+        return False
     try:
         if not recurring.customer.email:
             raise MailError("Der Kunde hat keine E-Mail-Adresse")
+        draft.refresh_from_db()
         invoice = finalize(draft) if draft.status == Document.Status.DRAFT else draft
         subject, body = default_message(invoice)
         send_document(
@@ -225,9 +272,14 @@ def deliver(recurring: RecurringInvoice, draft: Document, *, notify: bool = True
             body=body,
             extra=standard_files(invoice.company, invoice.doc_type),
         )
-    except (DocumentError, MailError) as exc:
-        log.warning("Automatischer Versand von „%s“ fehlgeschlagen: %s", recurring.name, exc)
-        _mark_delivery(draft, timezone.now())
+    except Exception as exc:  # whatever went wrong, the invoice must not be forgotten
+        log.warning(
+            "Automatischer Versand von „%s“ fehlgeschlagen: %s",
+            recurring.name,
+            exc,
+            exc_info=not isinstance(exc, DocumentError | MailError),
+        )
+        RecurringRun.objects.filter(pk=run.pk).update(sending_since=None, failure_reported=True)
         record(
             "recurring.auto_send_failed",
             company=recurring.company,
@@ -235,7 +287,7 @@ def deliver(recurring: RecurringInvoice, draft: Document, *, notify: bool = True
             entity_id=draft.pk,
             data={"recurring": recurring.pk, "error": str(exc)[:300]},
         )
-        if notify:
+        if not run.failure_reported:
             notify_admins(
                 f"Automatischer Rechnungsversand fehlgeschlagen ({recurring.customer.name})",
                 [
@@ -249,7 +301,7 @@ def deliver(recurring: RecurringInvoice, draft: Document, *, notify: bool = True
                 ],
             )
         return False
-    _mark_delivery(draft, None)
+    RecurringRun.objects.filter(pk=run.pk).update(send_failed_at=None, sending_since=None)
     record(
         "recurring.auto_send",
         company=recurring.company,
@@ -261,30 +313,50 @@ def deliver(recurring: RecurringInvoice, draft: Document, *, notify: bool = True
 
 
 def retry_failed(*, now=None) -> int:
-    """Try again for invoices whose automatic delivery failed, for up to ``RETRY_DAYS``. Never mails twice:
-    a document that was sent meanwhile (by hand or by an earlier try) just loses its marker."""
+    """Try again for invoices whose automatic delivery is outstanding, for up to ``RETRY_DAYS``. Never mails
+    twice: a document that was sent or cancelled meanwhile just loses its marker."""
     now = now or timezone.now()
-    runs = RecurringRun.objects.filter(
-        send_failed_at__gte=now - dt.timedelta(days=RETRY_DAYS), recurring__auto_send=True
-    ).select_related("recurring__customer", "recurring__company", "document")
+    runs = RecurringRun.objects.filter(send_failed_at__isnull=False).select_related(
+        "recurring__customer", "recurring__company", "document"
+    )
     tried = 0
     for run in runs:
-        if MailLog.objects.filter(document=run.document, status=MailLog.Status.SENT).exists():
-            _mark_delivery(run.document, None)
+        sent = MailLog.objects.filter(document=run.document, status=MailLog.Status.SENT).exists()
+        cancelled = Document.objects.filter(parent=run.document, doc_type=Document.Type.CANCELLATION).exists()
+        if sent or cancelled:
+            RecurringRun.objects.filter(pk=run.pk).update(send_failed_at=None, sending_since=None)
+            continue
+        # paused or switched to manual: not now, but not forgotten either
+        if not (run.recurring.active and run.recurring.auto_send):
+            continue
+        if run.send_failed_at < now - dt.timedelta(days=RETRY_DAYS):
             continue
         tried += 1
-        deliver(run.recurring, run.document, notify=False)
+        deliver(run.recurring, run.document)
     return tried
 
 
-def generate_due(company, *, today: dt.date, user=None, auto_send: bool = False) -> list[Document]:
+def generate_due(
+    company, *, today: dt.date, user=None, auto_send: bool = False, failures: list[str] | None = None
+) -> list[Document]:
     """Create due drafts. ``auto_send`` (scheduler and CLI only) also finalizes and mails those of recurring
     invoices that have it switched on and tells the admins about the others, which wait for a person to review
-    and finalize them; the web buttons leave every draft for a person to review."""
+    and finalize them; the web buttons leave every draft for a person to review. A series that cannot be billed
+    does not stop the others: it is logged, added to ``failures`` and, with ``auto_send``, reported to the admins."""
     drafts = []
     waiting: list[tuple[RecurringInvoice, Document]] = []
-    for recurring in due(company, today):
-        new = generate(recurring, today=today, user=user)
+    broken: list[str] = []
+    active = RecurringInvoice.objects.filter(company=company, active=True).select_related("customer")
+    for recurring in active:
+        new: list[Document] = []
+        try:
+            when = next_issue_date(recurring)
+            if when is None or when > today:
+                continue
+            generate(recurring, today=today, user=user, to_send=auto_send and recurring.auto_send, into=new)
+        except Exception as exc:  # reported below; drafts made before the failure are still handled
+            log.warning("Wiederkehrende Rechnung „%s“ nicht angelegt: %s", recurring.name, exc, exc_info=True)
+            broken.append(f"„{recurring.name}“ ({recurring.customer.name}): {exc}")
         if auto_send and recurring.auto_send:
             for draft in new:
                 deliver(recurring, draft)
@@ -293,6 +365,10 @@ def generate_due(company, *, today: dt.date, user=None, auto_send: bool = False)
         drafts += new
     if waiting:
         notify_waiting(waiting)
+    if failures is not None:
+        failures += broken
+    if broken and auto_send:
+        notify_admins("Wiederkehrende Rechnungen konnten nicht angelegt werden", broken)
     return drafts
 
 

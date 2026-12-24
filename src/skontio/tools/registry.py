@@ -22,7 +22,7 @@ from pydantic import BaseModel, ValidationError
 from skontio.audit import services as audit
 from skontio.audit.models import AuditEvent
 from skontio.documents.models import DocumentLocked
-from skontio.documents.services import DocumentError
+from skontio.documents.services import DocumentError, SupplierOnlyError
 
 
 class ToolError(Exception):
@@ -152,7 +152,10 @@ def call_tool(ctx: ToolContext, name: str, arguments: dict | None) -> dict:
             audit.record(f"tool.{name}", entity=out.entity, entity_id=out.entity_id, **audit_args)
     except ValidationError as exc:
         error = ToolError(_format_validation(exc))
-    except (ToolError, DocumentError, DocumentLocked, ValueError, ObjectDoesNotExist) as exc:
+    except SupplierOnlyError as exc:
+        who = f"Privatperson/Kunde {exc.number}" if ctx.pseudonymise_persons else None
+        error = ToolError(f"{who} ist nur als Lieferant angelegt" if who else str(exc))
+    except (ToolError, DocumentError, DocumentLocked, ValueError, ArithmeticError, ObjectDoesNotExist) as exc:
         error = exc if isinstance(exc, ToolError) else ToolError(str(exc))
     else:
         return out.data

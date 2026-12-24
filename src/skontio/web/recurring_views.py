@@ -12,6 +12,8 @@ from django.views.decorators.http import require_POST
 from skontio.audit.services import record
 from skontio.catalog.models import Unit
 from skontio.documents.models import Document
+from skontio.documents.renditions import de_amount
+from skontio.documents.services import DocumentError
 from skontio.recurring.models import RecurringInvoice, RecurringLine
 from skontio.recurring.services import RecurringError, create_from_invoice, generate, generate_due, next_issue_date
 from skontio.web.forms import TAX_TREATMENT_LABELS
@@ -36,6 +38,16 @@ class RecurringForm(forms.Form):
         label="Automatisch festschreiben und per E-Mail an den Kunden senden (ohne weitere Prüfung)", required=False
     )
     end_date = forms.DateField(label="Endet am (optional)", required=False, widget=DATE)
+
+    def clean_start_date(self):
+        return _plausible_start(self.cleaned_data["start_date"])
+
+
+def _plausible_start(start):
+    """A typo in the year would make the worker catch up for centuries, or never bill at all."""
+    if start and not -366 <= (start - timezone.localdate()).days <= 5 * 366:
+        raise forms.ValidationError("Der Beginn darf höchstens ein Jahr zurück und fünf Jahre voraus liegen.")
+    return start
 
 
 @company_view
@@ -62,7 +74,8 @@ def recurring_from_invoice(request, pk: int):
     invoice = get_object_or_404(Document, pk=pk, company=request.company)
     form = RecurringForm(request.POST)
     if not form.is_valid():
-        messages.error(request, "Bitte Bezeichnung, Rhythmus und Beginn angeben.")
+        errors = " ".join(form.errors.get("start_date", []))
+        messages.error(request, errors or "Bitte Bezeichnung, Rhythmus und Beginn angeben.")
         return redirect(f"/dokumente/{invoice.pk}/")
     try:
         recurring = create_from_invoice(invoice, user=request.user, **form.cleaned_data)
@@ -76,10 +89,13 @@ def recurring_from_invoice(request, pk: int):
 @require_POST
 @company_view
 def recurring_generate(request):
-    drafts = generate_due(request.company, today=timezone.localdate(), user=request.user)
+    failures: list[str] = []
+    drafts = generate_due(request.company, today=timezone.localdate(), user=request.user, failures=failures)
+    for failure in failures:
+        messages.error(request, f"Nicht angelegt: {failure}")
     if drafts:
         messages.success(request, f"{len(drafts)} Entwurf/Entwürfe angelegt – bitte prüfen und festschreiben.")
-    else:
+    elif not failures:
         messages.info(request, "Nichts fällig.")
     return redirect("/dokumente/?typ=invoice")
 
@@ -109,6 +125,9 @@ def recurring_toggle_send(request, pk: int):
     if not recurring.auto_send and not recurring.customer.email:
         messages.error(request, "Für den automatischen Versand braucht der Kunde eine E-Mail-Adresse.")
         return redirect("recurring_list")
+    if not recurring.auto_send and recurring.ai_review_required:
+        messages.error(request, "Diese Serie stammt von einer KI – bitte erst unter „bearbeiten“ prüfen und speichern.")
+        return redirect("recurring_list")
     recurring.auto_send = not recurring.auto_send
     recurring.save(update_fields=["auto_send"])
     record("recurring.auto_send_on" if recurring.auto_send else "recurring.auto_send_off", actor=request.user,
@@ -122,7 +141,7 @@ def recurring_run(request, pk: int):
     recurring = get_object_or_404(RecurringInvoice, pk=pk, company=request.company)
     try:
         drafts = generate(recurring, today=timezone.localdate(), user=request.user)
-    except RecurringError as exc:
+    except (RecurringError, DocumentError) as exc:
         messages.error(request, str(exc))
         return redirect("recurring_list")
     if not drafts:
@@ -148,7 +167,17 @@ def recurring_forget_payer(request, pk: int):
 class RecurringEditForm(forms.ModelForm):
     class Meta:
         model = RecurringInvoice
-        fields = ["name", "interval", "start_date", "end_date", "in_advance", "auto_send", "intro_text", "closing_text"]
+        fields = [
+            "name",
+            "interval",
+            "start_date",
+            "end_date",
+            "in_advance",
+            "auto_send",
+            "document_discount_percent",
+            "intro_text",
+            "closing_text",
+        ]
         widgets = {
             "start_date": DATE,
             "end_date": DATE,
@@ -163,12 +192,22 @@ class RecurringEditForm(forms.ModelForm):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        self.fields["document_discount_percent"].required = False
         if self.instance.generated:
             # the periods are counted from start_date in steps of the interval; changing either would shift
             # or duplicate periods that already have an invoice
             for name in ("interval", "start_date"):
                 self.fields[name].disabled = True
                 self.fields[name].help_text = "Nicht mehr änderbar, sobald Rechnungen entstanden sind."
+
+    def clean_document_discount_percent(self):
+        if self.add_prefix("document_discount_percent") not in self.data:
+            return self.instance.document_discount_percent
+        return self.cleaned_data.get("document_discount_percent") or 0
+
+    def clean_start_date(self):
+        start = self.cleaned_data.get("start_date")
+        return _plausible_start(start) if "start_date" in self.changed_data else start
 
     def clean(self):
         data = super().clean()
@@ -186,16 +225,31 @@ class RecurringLineForm(forms.ModelForm):
 
     class Meta:
         model = RecurringLine
-        fields = ["text", "description", "quantity", "unit_code", "unit_price", "discount_percent", "tax_treatment"]
+        fields = [
+            "text",
+            "description",
+            "quantity",
+            "unit_code",
+            "unit_price",
+            "discount_percent",
+            "labor_percent",
+            "tax_treatment",
+        ]
         widgets = {"description": forms.Textarea(attrs={"rows": 2})}
         labels = {"text": "Bezeichnung", "quantity": "Menge", "unit_price": "Einzelpreis netto",
-                  "discount_percent": "Rabatt %", "description": "Beschreibung"}  # fmt: skip
+                  "discount_percent": "Rabatt %", "labor_percent": "Lohnanteil %",
+                  "description": "Beschreibung"}  # fmt: skip
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.fields["unit_code"].choices = [(u.code, u.label_de) for u in Unit.objects.all()]
         self.fields["description"].required = False
         self.fields["discount_percent"].required = False
+        self.fields["labor_percent"].required = False
+        if (gross := self.instance.gross_unit_price) is not None:
+            self.fields[
+                "unit_price"
+            ].help_text = f"Abgerechnet wird der Bruttopreis {de_amount(gross)} €. Ein neuer Nettopreis ersetzt ihn."
 
     def has_changed(self):
         # the blank extra row counts as untouched until someone types a text or a price
@@ -205,6 +259,9 @@ class RecurringLineForm(forms.ModelForm):
 
     def clean_discount_percent(self):
         return self.cleaned_data.get("discount_percent") or 0
+
+    def clean_labor_percent(self):
+        return self.cleaned_data.get("labor_percent") or 0
 
 
 LineFormSet = forms.modelformset_factory(RecurringLine, form=RecurringLineForm, extra=1, can_delete=True)
@@ -225,6 +282,7 @@ def recurring_edit(request, pk: int):
                 messages.error(request, "Mindestens eine Position wird gebraucht.")
             else:
                 with transaction.atomic():
+                    form.instance.ai_review_required = False  # a person has seen and saved it
                     form.save()
                     for f in formset.deleted_forms:
                         if f.instance.pk:
@@ -232,6 +290,8 @@ def recurring_edit(request, pk: int):
                     for position, f in enumerate(kept, start=1):
                         line = f.save(commit=False)
                         line.recurring, line.position = recurring, position
+                        if "unit_price" in f.changed_data:
+                            line.gross_unit_price = None  # the net price typed here counts from now on
                         line.save()
                     record("recurring.update", actor=request.user, company=request.company,
                            entity="recurring_invoice", entity_id=recurring.pk)  # fmt: skip

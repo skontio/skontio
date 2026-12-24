@@ -122,6 +122,12 @@ def customer_update(ctx, args: UpdateInput) -> Out:
             changes["vat_id"] = normalise_vat_id(changes["vat_id"])
         except ValueError as exc:
             raise ToolError(str(exc)) from None
+    # any field: refusing only changed values would confirm guesses about pseudonymised persons
+    if changes and customer.recurring_invoices.filter(auto_send=True).exists():
+        raise ToolError(
+            "Nicht geändert: Für diesen Kunden werden Rechnungen automatisch versendet. "
+            "Seine Stammdaten lassen sich dann nur in der Oberfläche ändern."
+        )
     for field, value in changes.items():
         setattr(customer, field, value)
     customer.save()
