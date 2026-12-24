@@ -106,7 +106,14 @@ def mask_ibans(text: str) -> str:
     for start, end in reversed(spans):
         text = text[:start] + "[IBAN]" + text[end:]
     # cut off or mistyped: the check digits fail, but it still looks like one (15 characters is the shortest IBAN)
-    return IBAN_SHAPE.sub(lambda m: "[IBAN]" if len(m.group().replace(" ", "")) >= 15 else m.group(), text)
+    return IBAN_SHAPE.sub(_mask_shape, text)
+
+
+def _mask_shape(match: re.Match) -> str:
+    compact = match.group().replace(" ", "")
+    # mostly digits: "RE260012 HOSTING MAERZ" has the shape as well
+    mostly_digits = sum(c.isdigit() for c in compact) >= 0.6 * len(compact)
+    return "[IBAN]" if len(compact) >= 15 and mostly_digits else match.group()
 
 
 @tool(name="bank_open", title="Offene Bankumsätze", scope="reports:read", input_model=BankInput)

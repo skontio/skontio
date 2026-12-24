@@ -39,10 +39,25 @@ def _key(row: Row, occurrence: int) -> str:
     return hashlib.sha256(f"{raw}|{occurrence}".encode()).hexdigest()
 
 
+def _drop_currency_suffix(company, iban: str) -> None:
+    """Up to 0.8.1 an MT940 ``:25:<IBAN>EUR`` made an account "<IBAN>EUR". It is the same account."""
+    for old in BankAccount.objects.filter(company=company, iban__in=[iban + c for c in ("EUR", "USD", "CHF", "GBP")]):
+        current = BankAccount.objects.filter(company=company, iban=iban).first()
+        if current is None:
+            old.iban = iban
+            old.save(update_fields=["iban"])
+        else:
+            BankTransaction.objects.filter(account=old).update(account=current)
+
+
 def account_for(company, data: bytes, account: BankAccount | None, own: str = "") -> BankAccount:
     """The own account a statement belongs to: the chosen one (must match the file's IBAN), the one
     with the file's IBAN (created if new), or – if the file names none – the only account there is."""
     own = own or own_account(data)
+    if own:
+        _drop_currency_suffix(company, own)
+        if account is not None:
+            account.refresh_from_db()
     if account is not None:
         if account.company_id != company.id:
             raise BankingError("Unbekanntes Konto.")
@@ -85,9 +100,12 @@ class _KnownKeys:
             self.existing.setdefault(key, set()).add((pk, iban or ""))
         # keys that each account of this file has itself
         self.claimed: dict[int, set[str]] = {}
+        self.span: dict[int, tuple] = {}  # first and last booking day of each account in this file
         per_account: Counter = Counter()
         for row in rows:
             target = accounts[row.account]
+            first, last = self.span.get(target.pk, (row.booked_on, row.booked_on))
+            self.span[target.pk] = (min(first, row.booked_on), max(last, row.booked_on))
             per_account[row.account, _identity(row)] += 1
             for variant in self._spellings(row):
                 self.claimed.setdefault(target.pk, set()).add(_key(variant, per_account[row.account, _identity(row)]))
@@ -107,9 +125,12 @@ class _KnownKeys:
             for pk, iban in self.existing.get(key, ())
         )
 
-    def _misfiled(self, key: str, target: BankAccount) -> bool:
+    def _misfiled(self, key: str, target: BankAccount, day) -> bool:
         return any(
-            pk != target.pk and pk in self.claimed and key not in self.claimed[pk]
+            pk != target.pk
+            and pk in self.claimed
+            and self.span[pk][0] <= day <= self.span[pk][1]
+            and key not in self.claimed[pk]
             for pk, _ in self.existing.get(key, ())
         )
 
@@ -121,9 +142,12 @@ class _KnownKeys:
         other = target.iban or f"account:{target.pk}"
         for variant in self._spellings(row):
             key = _key(variant, occurrence)
-            if self._here(key, target) or hashlib.sha256(f"{key}|{other}".encode()).hexdigest() in self.existing:
+            # "account:<pk>": stored while the account had no IBAN yet
+            suffixed = (hashlib.sha256(f"{key}|{o}".encode()).hexdigest() for o in (other, f"account:{target.pk}"))
+            if self._here(key, target) or any(k in self.existing for k in suffixed):
                 return None
-            if any(self._misfiled(k, target) for k in (key, _key(variant, self.overall[_identity(row)]))):
+            overall = _key(variant, self.overall[_identity(row)])
+            if any(self._misfiled(k, target, row.booked_on) for k in (key, overall)):
                 return None
         key = _key(row, occurrence)
         return hashlib.sha256(f"{key}|{other}".encode()).hexdigest() if key in self.existing else key

@@ -74,8 +74,15 @@ def _state(invoice: Document, configured: list[DunningLevel], today: dt.date) ->
     by_level = {level.level: level for level in configured}
     next_level = by_level.get(last.level + 1 if last else 1)
     due_on = None
-    if last is not None and last.sent_at is None and amount < last.open_amount and last.level in by_level:
-        # part of it was paid before the letter went out: write it again, on the same level
+    if (
+        last is not None
+        and last.sent_at is None
+        and amount != last.open_amount
+        and last.level in by_level
+        # a letter posted by hand looks unsent too: after its pay-by date go on, if there is a further level
+        and (today <= last.pay_by or next_level is None)
+    ):
+        # the amount changed before the letter went out: write it again, on the same level
         next_level, due_on = by_level[last.level], last.pay_by
     elif next_level is not None:
         start = last.issued_on if last else invoice.due_date
@@ -108,7 +115,8 @@ def render_notice_html(notice: DunningNotice) -> str:
     t = Lang(notice.language)
     snapshots = {s.role: s.data for s in invoice.party_snapshots.all()}
     seller, buyer = snapshots[PartySnapshot.Role.SELLER], snapshots[PartySnapshot.Role.BUYER]
-    previous = list(DunningNotice.objects.filter(invoice=invoice, level__lt=notice.level).order_by("level"))
+    earlier = DunningNotice.objects.filter(invoice=invoice, level__lt=notice.level).order_by("level", "pk")
+    previous = list({p.level: p for p in earlier}.values())  # a letter written again replaces the first one
     iban = seller.get("iban", "")
     girocode = ""
     if iban and invoice.currency == "EUR":

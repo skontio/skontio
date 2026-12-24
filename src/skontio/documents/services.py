@@ -951,13 +951,12 @@ def _draft_net(document: Document) -> Decimal | None:
 
 
 def _ordered(root: Document) -> tuple[Decimal | None, str]:
-    """What was ordered: the latest order confirmation of the quote, otherwise the quote itself."""
-    confirmation = (
-        Document.objects.filter(parent=root, doc_type=Type.ORDER_CONFIRMATION, status=Document.Status.FINALIZED)
-        .order_by("-pk")
-        .first()
+    """What may be billed: the highest of the quote and its order confirmations. Several confirmations can be
+    part orders, supplements or revisions; which one it is cannot be told, so they are not added up."""
+    confirmations = Document.objects.filter(
+        parent=root, doc_type=Type.ORDER_CONFIRMATION, status=Document.Status.FINALIZED
     )
-    basis = confirmation or root
+    basis = max([root, *confirmations], key=lambda d: d.net_total or Decimal(0))
     return basis.net_total, basis.number
 
 

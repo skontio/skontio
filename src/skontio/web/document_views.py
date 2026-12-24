@@ -271,7 +271,7 @@ def _finalized_context(doc: Document, **extra) -> dict:
         context["recurring_form"] = RecurringForm(
             initial={"name": doc.customer.name if doc.customer else "", "start_date": start}, auto_id="rec_%s"
         )
-    notices = list(doc.dunning_notices.order_by("level"))
+    notices = list(doc.dunning_notices.order_by("level", "pk"))
     context["dunning_notices"] = notices
     if notices:
         subject, body = dunning_mail(notices[-1])
