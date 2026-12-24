@@ -1,5 +1,17 @@
 # Änderungen
 
+## Unveröffentlicht
+
+Eine neue Migration (`timetracking` 0002).
+
+### Neu
+
+- **Aufgaben je Kunde**: Unter „Zeiten“ notieren, was beim nächsten Besuch zu tun ist. Beim Zeitbuchen abhaken –
+  eine Zeit für alle erledigten Punkte. Auf der Rechnung stehen sie als Liste unter der Position.
+- **MCP: Aufgaben und Zeiten** notieren, buchen und als Rechnungsentwurf übernehmen (neue Berechtigungen
+  `time:read` und `time:write`; der Entwurf braucht zusätzlich `drafts:write`). Bestehende Verbindungen und Token
+  haben die neuen Berechtigungen nicht und müssen neu verbunden bzw. neu angelegt werden.
+
 ## 0.8.1 – 2026-12-23
 
 Vorschau für Rundnachrichten und ein Protokoll für ausgehende Mails. Update wie gewohnt per Image-Tag `0.8`, ohne
