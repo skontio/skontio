@@ -295,6 +295,8 @@ MCP_SCOPES = {
     "reports:read": "Auswertungen lesen",
     "recurring:read": "Wiederkehrende Rechnungen und Ausgaben lesen",
     "recurring:write": "Wiederkehrende Rechnungen und Ausgaben anlegen, ändern und pausieren",
+    "time:read": "Aufgaben und Zeiten lesen",
+    "time:write": "Aufgaben notieren und Zeiten buchen",
 }
 # MCP privacy and abuse limits (plan §7.3): private customers pseudonymised unless switched off
 MCP_PSEUDONYMISE_PERSONS = env_bool("SKONTIO_MCP_PSEUDONYMISE_PERSONS", True)

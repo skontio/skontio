@@ -52,3 +52,23 @@ class TimeEntry(models.Model):
 
     def __str__(self) -> str:
         return f"{self.started_at:%d.%m.%Y %H:%M} {self.description}"
+
+
+class Task(models.Model):
+    """Something to do for a customer. Open until a time entry says it was done."""
+
+    company = models.ForeignKey("core.Company", on_delete=models.PROTECT, related_name="tasks")
+    customer = models.ForeignKey("crm.Customer", on_delete=models.PROTECT, related_name="tasks")
+    title = models.CharField("Aufgabe", max_length=200)
+    # deleting the time entry reopens its tasks
+    entry = models.ForeignKey(TimeEntry, null=True, blank=True, on_delete=models.SET_NULL, related_name="tasks")
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.PROTECT)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["created_at", "pk"]
+        verbose_name = "Aufgabe"
+        verbose_name_plural = "Aufgaben"
+
+    def __str__(self) -> str:
+        return self.title

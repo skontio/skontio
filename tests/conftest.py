@@ -9,7 +9,7 @@ def _isolated_archive(tmp_path, settings):
 
 ALL_MCP_SCOPES = frozenset(
     "catalog:read catalog:write customers:read customers:write "
-    "drafts:read drafts:write documents:read reports:read recurring:read recurring:write".split()
+    "drafts:read drafts:write documents:read reports:read recurring:read recurring:write time:read time:write".split()
 )
 
 
