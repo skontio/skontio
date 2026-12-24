@@ -91,9 +91,16 @@ def system_prompt(today) -> str:
     )
 
 
+# marks a user of the role "Nur Entwürfe": tools behind pages that are closed to it are not offered
+DRAFTS_ONLY_MARK = "assistant:drafts-only"
+CLOSED_TO_DRAFTS = {"bank_open"}
+
+
 def tool_specs(scopes: frozenset[str]) -> list[ToolSpec]:
     specs = []
     for tool in available_tools(scopes):
+        if DRAFTS_ONLY_MARK in scopes and tool.name in CLOSED_TO_DRAFTS:
+            continue
         definition = tool.definition()
         specs.append(ToolSpec(definition["name"], definition["description"], definition["inputSchema"]))
     return specs
@@ -102,7 +109,9 @@ def tool_specs(scopes: frozenset[str]) -> list[ToolSpec]:
 def _scopes(user) -> frozenset[str]:
     """The assistant may do what the pages let this role do, no more."""
     scopes = frozenset(settings.MCP_SCOPES)
-    return scopes - {"recurring:write", "reports:read"} if user is not None and drafts_only(user) else scopes
+    if user is None or not drafts_only(user):
+        return scopes
+    return scopes - {"recurring:write"} | {DRAFTS_ONLY_MARK}
 
 
 def _context(run: AssistantRun, provider_name: str) -> ToolContext:

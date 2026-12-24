@@ -9,6 +9,7 @@ from typing import Annotated
 
 from pydantic import Field
 
+from skontio.accounts.roles import drafts_only
 from skontio.audit.services import record
 from skontio.banking.models import BankTransaction
 from skontio.banking.services import suggestions
@@ -105,6 +106,8 @@ def mask_ibans(text: str) -> str:
 def bank_open(ctx, args: BankInput) -> Out:
     """Bankumsätze ohne Zuordnung mit Datum, Betrag, Verwendungszweck und passenden offenen Rechnungen.
     Zuordnen und Buchen geschieht in der Oberfläche; IBANs werden nie herausgegeben."""
+    if ctx.user is not None and drafts_only(ctx.user):  # like the page /bank/
+        raise ToolError("Bankumsätze sind für die Rolle „Nur Entwürfe“ gesperrt.")
     rows = BankTransaction.objects.filter(
         company=ctx.company, ignored=False, payment__isnull=True, expense__isnull=True
     ).order_by("-booked_on", "-pk")[: args.limit]

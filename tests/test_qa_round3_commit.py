@@ -46,7 +46,7 @@ from skontio.taxstatus.models import TaxStatusPeriod
 from skontio.taxstatus.services import change_regime
 from skontio.timetracking import services as times
 from skontio.timetracking.models import TimeSettings
-from skontio.tools.registry import ToolError, call_tool
+from skontio.tools.registry import ToolContext, ToolError, call_tool
 
 D = Decimal
 MARCH = dt.date(2026, 3, 1)
@@ -335,6 +335,13 @@ class TestAssistantRights:
         client.force_login(helper)
         assert client.get("/bank/").status_code == 403  # the page is closed …
         assert "bank_open" not in {t.name for t in tool_specs(_scopes(helper))}  # … so the tool must be too
+
+    def test_drafts_only_role_keeps_the_reports_its_pages_show(self, helper, shop):
+        names = {t.name for t in tool_specs(_scopes(helper))}
+        assert {"euer_summary", "revenue_summary", "small_business_status"} <= names
+        ctx = ToolContext(company=shop.company, user=helper, scopes=_scopes(helper))
+        with pytest.raises(ToolError, match="gesperrt"):
+            call_tool(ctx, "bank_open", {})
 
     def test_runs_of_others_are_not_shown(self, client, helper, shop):
         run = AssistantRun.objects.create(company=shop.company, user=shop.user, prompt="Geheim")
