@@ -132,3 +132,11 @@ def test_parallel_failed_logins_are_all_counted(db):
 
     parallel(*[lambda: [_count_failure(["local-login-fail:user:x"]) for _ in range(20)]] * 8)
     assert cache.get("local-login-fail:user:x") == 160
+
+
+def test_parallel_login_attempts_cannot_overrun_the_limit(db):
+    """Checking first and counting afterwards let a whole burst of guesses through."""
+    from skontio.accounts.views import LOCAL_LOGIN_FAILURES, _locked_out
+
+    results = parallel(*[lambda: _locked_out(["local-login-fail:user:y"])] * 30)
+    assert results.count(False) == LOCAL_LOGIN_FAILURES

@@ -35,17 +35,31 @@ def _failure_keys(request: HttpRequest, username: str) -> list[str]:
     return [f"local-login-fail:ip:{client_ip(request)}", f"local-login-fail:user:{username.strip().lower()[:150]}"]
 
 
-def _locked(keys: list[str]) -> bool:
-    return any((cache.get(key) or 0) >= LOCAL_LOGIN_FAILURES for key in keys)
-
-
-def _count_failure(keys: list[str]) -> None:
+def _count_failure(keys: list[str]) -> int:
+    """Count one attempt and return the highest count among the keys."""
+    counts = []
     for key in keys:
         cache.add(key, 0, timeout=LOCAL_LOGIN_LOCK_SECONDS)
         try:
-            cache.incr(key)
+            counts.append(cache.incr(key))
         except ValueError:  # expired between add and incr
             cache.set(key, 1, timeout=LOCAL_LOGIN_LOCK_SECONDS)
+            counts.append(1)
+    return max(counts)
+
+
+def _locked_out(keys: list[str]) -> bool:
+    """Count first, check the password afterwards: parallel requests must not all pass the limit.
+    A successful attempt is given back with ``_refund``."""
+    return _count_failure(keys) > LOCAL_LOGIN_FAILURES
+
+
+def _refund(keys: list[str]) -> None:
+    for key in keys:
+        try:
+            cache.incr(key, -1)
+        except ValueError:
+            pass
 
 
 def _callback_uri() -> str:
@@ -123,19 +137,16 @@ class LocalLoginView(LoginView):
     def dispatch(self, request, *args, **kwargs):
         if not _from_lan(request):
             return HttpResponseForbidden("Der lokale Login ist nur aus dem lokalen Netz erlaubt.")
-        if request.method == "POST" and _locked(_failure_keys(request, request.POST.get("username", ""))):
+        if request.method == "POST" and _locked_out(_failure_keys(request, request.POST.get("username", ""))):
             log.warning("Local login locked after repeated failures (ip %s)", client_ip(request))
             return render(request, self.template_name, {"form": self.get_form(), "locked": TOO_MANY}, status=429)
         return super().dispatch(request, *args, **kwargs)
 
-    def form_invalid(self, form):
-        if self.request.method == "POST":
-            _count_failure(_failure_keys(self.request, self.request.POST.get("username", "")))
-        return super().form_invalid(form)
-
     def form_valid(self, form):
         user = form.get_user()
+        keys = _failure_keys(self.request, self.request.POST.get("username", ""))
         if twofactor.is_enabled(user):
+            _refund(keys)
             self.request.session[SESSION_2FA] = {"user": user.pk, "since": time.time(), "attempts": 0}
             self.request.session[SESSION_2FA_NEXT] = self.get_success_url()
             return redirect("local_login_2fa")
@@ -146,6 +157,7 @@ class LocalLoginView(LoginView):
                 "(nach Anmeldung über Pocket ID) oder per Kommandozeile: skontio totp setup <Benutzername>",
             )
             return self.form_invalid(form)
+        _refund(keys)
         record("auth.local_login", actor=user, entity="user", entity_id=user.pk, data={"second_factor": False})
         return super().form_valid(form)
 
@@ -165,16 +177,16 @@ def local_second_factor(request: HttpRequest) -> HttpResponse:
     if request.method == "POST":
         user = get_user_model().objects.filter(pk=pending["user"], is_active=True).first()
         keys = _failure_keys(request, user.get_username() if user else "")
-        if _locked(keys):
+        if _locked_out(keys):
             request.session.pop(SESSION_2FA, None)
             return render(request, "accounts/local_2fa.html", {"error": TOO_MANY}, status=429)
         if user is not None and twofactor.verify(user, request.POST.get("code", "")):
+            _refund(keys)
             request.session.pop(SESSION_2FA, None)
             target = request.session.pop(SESSION_2FA_NEXT, "/")
             login(request, user, backend=BACKEND)
             record("auth.local_login", actor=user, entity="user", entity_id=user.pk, data={"second_factor": True})
             return redirect(_safe_next(request, target))
-        _count_failure(keys)
         pending["attempts"] += 1
         if pending["attempts"] >= MAX_SECOND_FACTOR_ATTEMPTS:
             request.session.pop(SESSION_2FA, None)
