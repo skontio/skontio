@@ -8,6 +8,7 @@ from pydantic import AfterValidator, Field, StringConstraints
 
 from skontio.crm.models import Customer
 from skontio.crm.services import create_customer, search_customers
+from skontio.documents.models import Document
 from skontio.tools.inputs import CustomerNumber, Input, Limit, Name, Query
 from skontio.tools.registry import Out, ToolError, tool
 from skontio.tools.views import customer_view
@@ -101,6 +102,10 @@ class UpdateInput(Input):
     payment_terms_days: Annotated[int, Field(ge=0, le=120)] | None = None
 
 
+# what of a customer ends up on a document
+BUYER_FIELDS = ("name", "street", "postcode", "city", "country", "vat_id", "email", "buyer_reference")
+
+
 @tool(
     name="customer_update",
     title="Kunde ändern",
@@ -128,9 +133,15 @@ def customer_update(ctx, args: UpdateInput) -> Out:
             "Nicht geändert: Für diesen Kunden werden Rechnungen automatisch versendet. "
             "Seine Stammdaten lassen sich dann nur in der Oberfläche ändern."
         )
+    before = [getattr(customer, f) for f in BUYER_FIELDS]
     for field, value in changes.items():
         setattr(customer, field, value)
     customer.save()
+    if before != [getattr(customer, f) for f in BUYER_FIELDS]:
+        # drafts show name and address: whoever reviewed them has not seen these
+        Document.objects.filter(customer=customer, status=Document.Status.DRAFT).update(
+            ai_review_required=True, ai_reviewed_by=None, ai_reviewed_at=None
+        )
     record("customer.update", company=ctx.company, entity="customer", entity_id=customer.pk,
            data={"fields": sorted(changes)})  # fmt: skip
     return Out(customer_view(customer, ctx, detail=True), "customer", customer.pk)

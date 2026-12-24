@@ -39,10 +39,10 @@ def _key(row: Row, occurrence: int) -> str:
     return hashlib.sha256(f"{raw}|{occurrence}".encode()).hexdigest()
 
 
-def account_for(company, data: bytes, account: BankAccount | None) -> BankAccount:
+def account_for(company, data: bytes, account: BankAccount | None, own: str = "") -> BankAccount:
     """The own account a statement belongs to: the chosen one (must match the file's IBAN), the one
     with the file's IBAN (created if new), or – if the file names none – the only account there is."""
-    own = own_account(data)
+    own = own or own_account(data)
     if account is not None:
         if account.company_id != company.id:
             raise BankingError("Unbekanntes Konto.")
@@ -74,21 +74,29 @@ def import_statement(company, data: bytes, *, user=None, account: BankAccount | 
         source, rows = parse_statement(data)
     except StatementError as exc:
         raise BankingError(str(exc)) from exc
-    account = account_for(company, data, account)
     seen: Counter = Counter()
     created = known = 0
     with transaction.atomic():
-        existing = set(BankTransaction.objects.filter(company=company).values_list("import_key", flat=True))
+        accounts = {own: account_for(company, data, account, own) for own in dict.fromkeys(r.account for r in rows)}
+        if not rows:
+            account_for(company, data, account)
+        existing: dict[str, set[str]] = {}  # import key -> IBANs it is known for
+        for key, iban in BankTransaction.objects.filter(company=company).values_list("import_key", "account__iban"):
+            existing.setdefault(key, set()).add(iban or "")
         for row in rows:
-            identity = (row.booked_on, row.amount, row.currency, row.counterparty, row.iban, row.purpose)
+            target = accounts[row.account]
+            identity = (row.account, row.booked_on, row.amount, row.currency, row.counterparty, row.iban, row.purpose)
             seen[identity] += 1
             key = _key(row, seen[identity])
+            if key in existing and target.iban and not existing[key] & {"", target.iban}:
+                # the same line on another account is a transaction of its own
+                key = hashlib.sha256(f"{key}|{target.iban}".encode()).hexdigest()
             if key in existing:
                 known += 1
                 continue
             BankTransaction.objects.create(
                 company=company,
-                account=account,
+                account=target,
                 booked_on=row.booked_on,
                 amount=row.amount,
                 currency=row.currency,
@@ -99,11 +107,11 @@ def import_statement(company, data: bytes, *, user=None, account: BankAccount | 
                 source=source,
                 imported_by=user,
             )
-            existing.add(key)
+            existing[key] = {target.iban or ""}
             created += 1
         record(
             "bank.import", actor=user, company=company,
-            data={"source": source, "new": created, "known": known, "account": account.pk},
+            data={"source": source, "new": created, "known": known, "accounts": [a.pk for a in accounts.values()]},
         )  # fmt: skip
     return created, known
 
@@ -132,6 +140,8 @@ def suggestions(tx: BankTransaction, limit: int = 3) -> list[Suggestion]:
             .select_related("customer")
         )
         for invoice in invoices:
+            if tx.currency and invoice.currency != tx.currency:
+                continue
             due = open_amount(invoice)
             if due <= 0:
                 continue
@@ -155,12 +165,22 @@ def suggestions(tx: BankTransaction, limit: int = 3) -> list[Suggestion]:
     return [Suggestion(e, e.gross_amount, "Betrag passt, noch unbezahlt", 5) for e in expenses[:limit]]
 
 
+def _claim_open(tx: BankTransaction) -> None:
+    """Lock the transaction and look again: a second click or another request may have assigned it."""
+    fresh = BankTransaction.objects.select_for_update().get(pk=tx.pk)
+    if fresh.done:
+        raise BankingError("Dieser Umsatz ist bereits zugeordnet.")
+
+
 def book_payment(tx: BankTransaction, invoice: Document, *, user=None) -> Payment:
     if tx.done:
         raise BankingError("Dieser Umsatz ist bereits zugeordnet.")
     if tx.amount <= 0 or invoice.company_id != tx.company_id:
         raise BankingError("Nur Zahlungseingänge lassen sich einer Rechnung zuordnen.")
+    if tx.currency and tx.currency != invoice.currency:
+        raise BankingError(f"Der Umsatz ist in {tx.currency}, die Rechnung in {invoice.currency}.")
     with transaction.atomic():
+        _claim_open(tx)
         payment = record_payment(
             invoice,
             tx.amount,
@@ -300,6 +320,7 @@ def link_expense(tx: BankTransaction, expense: Expense, *, user=None) -> Expense
     if tx.amount >= 0 or expense.company_id != tx.company_id:
         raise BankingError("Nur Abbuchungen lassen sich einer Ausgabe zuordnen.")
     with transaction.atomic():
+        _claim_open(tx)
         if expense.paid_on is None:
             update_expense(expense, user=user, paid_on=tx.booked_on)
         tx.expense = expense

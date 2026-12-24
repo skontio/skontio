@@ -5,7 +5,6 @@ Bewusst nicht dabei: festschreiben, versenden, Zahlungen buchen, Firmendaten än
 
 from __future__ import annotations
 
-import re
 from typing import Annotated
 
 from pydantic import Field
@@ -72,7 +71,34 @@ class BankInput(Input):
     limit: Limit = 20
 
 
-IBAN = re.compile(r"\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{4}){2,7}(?: ?[A-Z0-9]{1,3})?\b")
+# country -> length of its IBAN
+IBAN_LENGTHS = dict(
+    (entry[:2], int(entry[2:]))
+    for entry in (
+        "AD24 AT20 BE16 BG22 CH21 CY28 CZ24 DE22 DK18 EE20 ES24 FI18 FR27 GB22 GI23 GR27 HR21 HU28 IE22 IS26 "
+        "IT27 LI21 LT20 LU20 LV21 MC27 MT31 NL18 NO15 PL28 PT25 RO24 SE24 SI19 SK24 SM27 TR26"
+    ).split()
+)
+
+
+def mask_ibans(text: str) -> str:
+    """Replace every valid IBAN, however it is spelled (spaces, hyphens, lower case, glued to other text)."""
+    kept = [(i, c.upper()) for i, c in enumerate(text) if c.isascii() and c.isalnum()]
+    compact = "".join(c for _, c in kept)
+    spans, position = [], 0
+    while position < len(compact):
+        length = IBAN_LENGTHS.get(compact[position : position + 2])
+        candidate = compact[position : position + length] if length else ""
+        if len(candidate) == length and candidate[2:4].isdigit():
+            digits = "".join(str(int(c, 36)) for c in candidate[4:] + candidate[:4])
+            if int(digits) % 97 == 1:
+                spans.append((kept[position][0], kept[position + length - 1][0] + 1))
+                position += length
+                continue
+        position += 1
+    for start, end in reversed(spans):
+        text = text[:start] + "[IBAN]" + text[end:]
+    return text
 
 
 @tool(name="bank_open", title="Offene Bankumsätze", scope="reports:read", input_model=BankInput)
@@ -86,7 +112,7 @@ def bank_open(ctx, args: BankInput) -> Out:
         "transactions": [
             {
                 "booked_on": tx.booked_on.isoformat(), "amount": number(tx.amount),
-                "purpose": untrusted(IBAN.sub("[IBAN]", tx.purpose), 140),
+                "purpose": untrusted(mask_ibans(tx.purpose), 140),
                 "counterparty": None if ctx.pseudonymise_persons else untrusted(tx.counterparty),
                 "suggestions": [
                     {"invoice": s.target.number, "amount": number(s.amount), "reason": s.reason}

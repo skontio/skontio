@@ -68,7 +68,7 @@ def authenticate_mcp(request: HttpRequest) -> Principal | None:
     if not token.resource or not resource_matches_exactly(mcp_resource(), token.resource):
         return None
     client_id = token.application.client_id if token.application else ""
-    return Principal(token.user, frozenset(token.scope.split()), client_id, f"oauth:{token.pk}")
+    return Principal(token.user, frozenset(token.scope.split()), client_id, f"oauth:{token.user_id}:{client_id}")
 
 
 def _unauthorized(request: HttpRequest) -> JsonResponse:

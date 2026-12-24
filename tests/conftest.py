@@ -12,7 +12,7 @@ def _isolated_cache(tmp_path, settings):
     """Rate limit counters must not leak from one test (or test run) into the next."""
     settings.CACHES = {
         "default": {
-            "BACKEND": "django.core.cache.backends.filebased.FileBasedCache",
+            "BACKEND": "skontio.core.cache.CounterFileCache",
             "LOCATION": str(tmp_path / "cache"),
         }
     }

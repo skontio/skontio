@@ -26,7 +26,7 @@ from skontio.taxstatus.services import TaxStatusError, regime_for, start_regime
 from skontio.taxstatus.thresholds import small_business_status
 from skontio.web.document_views import document_state
 from skontio.web.forms import ActivityForm, CompanyForm, CustomerEditForm, FollowUpForm, ItemForm, SetupForm
-from skontio.web.support import admin_required, company_view, current_company, render_page_or_fragment
+from skontio.web.support import admin_required, company_view, current_company, db_id, render_page_or_fragment
 
 
 @company_view
@@ -188,7 +188,7 @@ def follow_up_add(request, pk: int):
     form = FollowUpForm(request.POST)
     document = None
     if doc_id := request.POST.get("document", ""):
-        document = get_object_or_404(Document, pk=doc_id, company=request.company)
+        document = get_object_or_404(Document, pk=db_id(doc_id), company=request.company)
     if form.is_valid():
         try:
             create_follow_up(customer, document=document, user=request.user, **form.cleaned_data)

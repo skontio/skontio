@@ -42,8 +42,23 @@ def set_tags(customer: Customer, names: list[str]) -> None:
     customer.tags.set(tags)
 
 
+def _free_number(company, sequence: str) -> str:
+    """Skip numbers that imported contacts already hold."""
+    while True:
+        number = allocate_number(company, sequence, timezone.localdate())
+        if not Customer.objects.filter(company=company, number=number).exists():
+            return number
+
+
 def create_customer(
-    company, *, name: str, tags: list[str] | None = None, vat_id: str = "", role: str = Customer.Role.CUSTOMER, **fields
+    company,
+    *,
+    name: str,
+    tags: list[str] | None = None,
+    vat_id: str = "",
+    role: str = Customer.Role.CUSTOMER,
+    number: str = "",
+    **fields,
 ) -> Customer:
     """Contacts that are only suppliers get their own number range (L-…), all others K-…."""
     if role not in Customer.Role.values:
@@ -57,7 +72,7 @@ def create_customer(
         )
         customer = Customer.objects.create(
             company=company,
-            number=allocate_number(company, sequence, timezone.localdate()),
+            number=number or _free_number(company, sequence),
             name=name.strip(),
             vat_id=normalise_vat_id(vat_id),
             role=role,

@@ -102,7 +102,7 @@ def tool_specs(scopes: frozenset[str]) -> list[ToolSpec]:
 def _scopes(user) -> frozenset[str]:
     """The assistant may do what the pages let this role do, no more."""
     scopes = frozenset(settings.MCP_SCOPES)
-    return scopes - {"recurring:write"} if user is not None and drafts_only(user) else scopes
+    return scopes - {"recurring:write", "reports:read"} if user is not None and drafts_only(user) else scopes
 
 
 def _context(run: AssistantRun, provider_name: str) -> ToolContext:

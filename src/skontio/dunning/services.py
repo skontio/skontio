@@ -208,8 +208,14 @@ def send_notice(notice: DunningNotice, *, to: list[str], subject: str, body: str
     invoice = Document.objects.get(pk=notice.invoice_id)  # paid or cancelled since the letter was made?
     if invoice.children.filter(doc_type=Document.Type.CANCELLATION).exists():
         raise DunningError(f"Rechnung {invoice.number} ist storniert – keine Mahnung versenden")
-    if open_amount(invoice) <= 0:
+    due = open_amount(invoice)
+    if due <= 0:
         raise DunningError(f"Rechnung {invoice.number} ist bezahlt – keine Mahnung versenden")
+    if due != notice.open_amount:
+        raise DunningError(
+            f"Seit dem Schreiben hat sich der offene Betrag geändert ({notice.open_amount} € → {due} €) – "
+            "bitte ein neues Mahnschreiben erstellen"
+        )
     files = [(f"{notice.number}.pdf", load(notice.blob), "application/pdf")]
     pdf = invoice.renditions.filter(blob__mime="application/pdf").select_related("blob").first()
     if pdf:

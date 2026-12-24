@@ -23,6 +23,7 @@ from django.db import IntegrityError, transaction
 
 from skontio.attachments.services import MAX_BYTES, AttachmentError, detect_mime
 from skontio.core.models import Company
+from skontio.core.text import xml_safe
 from skontio.expenses.models import ReceiptMail
 from skontio.expenses.services import ExpenseError, add_pending
 from skontio.inbox.services import InboxError, receive
@@ -51,7 +52,7 @@ class ParsedMail:
 
 def _header(message, name: str) -> str:
     try:
-        return " ".join(str(message.get(name, "") or "").split())
+        return " ".join(xml_safe(str(message.get(name, "") or "")).split())
     except Exception:  # noqa: BLE001 – broken encoded words must not stop the import
         return ""
 
@@ -65,7 +66,7 @@ def parse(raw: bytes) -> ParsedMail:
         if part.is_multipart():
             continue
         content_type = part.get_content_type()
-        filename = (part.get_filename() or "").strip()
+        filename = xml_safe(part.get_filename() or "").strip()
         lower = filename.lower()
         is_pdf = content_type == "application/pdf" or lower.endswith(".pdf")
         is_xml = content_type in ("application/xml", "text/xml") or lower.endswith(".xml")
@@ -85,6 +86,9 @@ def parse(raw: bytes) -> ParsedMail:
     return mail
 
 
+REFUSED = "Absender nicht zugelassen – nichts übernommen"
+
+
 def sender_allowed(sender: str, allowed: list[str]) -> bool:
     """Empty list: everyone. Entries are addresses (``a@b.de``) or domains (``b.de``)."""
     if not allowed:
@@ -96,14 +100,18 @@ def sender_allowed(sender: str, allowed: list[str]) -> bool:
 def import_mail(company, raw: bytes, *, allowed_senders: list[str] = ()) -> ReceiptMail | None:
     """File one mail; None if this Message-ID was imported before."""
     mail = parse(raw)
-    if ReceiptMail.objects.filter(company=company, message_id=mail.message_id).exists():
+    allowed = sender_allowed(mail.sender, list(allowed_senders))
+    earlier = ReceiptMail.objects.filter(company=company, message_id=mail.message_id).first()
+    # a refused mail must not block the real one: anybody can send any Message-ID
+    if earlier is not None and not (allowed and earlier.result == REFUSED):
         return None
     invoices = receipts = 0
     skipped = mail.skipped
-    allowed = sender_allowed(mail.sender, list(allowed_senders))
     note = f"Per E-Mail von {mail.sender}: {mail.subject}"[:500]
     try:
         with transaction.atomic():  # receipts and the record of the mail together, or nothing
+            if earlier is not None:
+                earlier.delete()
             for filename, data in mail.files if allowed else ():
                 try:
                     mime = detect_mime(data, filename)
@@ -131,7 +139,7 @@ def import_mail(company, raw: bytes, *, allowed_senders: list[str] = ()) -> Rece
                     f", {skipped} übersprungen" if skipped else ""
                 )
             else:
-                result = "Absender nicht zugelassen – nichts übernommen"
+                result = REFUSED
             return ReceiptMail.objects.create(
                 company=company, message_id=mail.message_id, sender=mail.sender, subject=mail.subject, result=result
             )

@@ -328,6 +328,7 @@ def retry_failed(*, now=None) -> int:
             continue
         # paused or switched to manual: not now, but not forgotten either
         if not (run.recurring.active and run.recurring.auto_send):
+            RecurringRun.objects.filter(pk=run.pk).update(send_failed_at=now)  # the week starts when resumed
             continue
         if run.send_failed_at < now - dt.timedelta(days=RETRY_DAYS):
             continue

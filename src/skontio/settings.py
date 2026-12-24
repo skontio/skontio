@@ -168,7 +168,7 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 # login and MCP rate limits must count across all web processes, not once per worker
 CACHES = {
     "default": {
-        "BACKEND": "django.core.cache.backends.filebased.FileBasedCache",
+        "BACKEND": "skontio.core.cache.CounterFileCache",
         "LOCATION": str(DATA_DIR / "cache"),
         "OPTIONS": {"MAX_ENTRIES": 10_000},
     }
@@ -324,6 +324,8 @@ OAUTH2_PROVIDER = {
     "SCOPES": MCP_SCOPES,
     "DEFAULT_SCOPES": ["catalog:read"],
     "PKCE_REQUIRED": True,
+    "COMPLIANT_BCP_RFC9700_PKCE_METHOD": True,  # S256 only
+    "REFRESH_TOKEN_REUSE_PROTECTION": True,  # a token used twice ends the whole family
     "ACCESS_TOKEN_EXPIRE_SECONDS": 900,
     "REFRESH_TOKEN_EXPIRE_SECONDS": 30 * 24 * 3600,
     "ROTATE_REFRESH_TOKEN": True,

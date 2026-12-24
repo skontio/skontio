@@ -33,6 +33,7 @@ class Row:
     counterparty: str
     iban: str
     purpose: str
+    account: str = ""  # own IBAN, if the line or its statement names one
 
 
 # --- CAMT.053 ---------------------------------------------------------------------------------
@@ -51,6 +52,10 @@ def parse_camt053(data: bytes) -> list[Row]:
         raise StatementError(f"CAMT-Datei nicht lesbar: {exc}") from exc
     rows = []
     for entry in root.xpath("//*[local-name()='Ntry']")[:MAX_ROWS]:
+        status = _text(entry, "./*[local-name()='Sts']/text()") or _text(entry, "./*[local-name()='Sts']/*/text()")
+        if status and status.upper() != "BOOK":
+            continue  # pending or for information only: no money has moved yet
+        account = _iban_in(_text(entry, "../*[local-name()='Acct']/*[local-name()='Id']/*[local-name()='IBAN']/text()"))
         raw = _text(entry, "./*[local-name()='Amt']/text()") or "0"
         if not re.fullmatch(r"\d{1,12}(\.\d{1,5})?", raw):  # ISO 20022 ActiveOrHistoricCurrencyAndAmount
             raise StatementError(f"Betrag nicht lesbar: {raw[:40]!r}")
@@ -77,7 +82,7 @@ def parse_camt053(data: bytes) -> list[Row]:
         except ValueError as exc:
             raise StatementError(f"Buchungsdatum fehlt oder ist ungültig: {day!r}") from exc
         signed = -amount if debit else amount
-        rows.append(Row(booked_on, signed, currency, counterparty[:200], iban[:34], purpose[:500]))
+        rows.append(Row(booked_on, signed, currency, counterparty[:200], iban[:34], purpose[:500], account))
     if not rows and not root.xpath("//*[local-name()='Stmt' or local-name()='Rpt']"):
         raise StatementError("Keine CAMT.053-Kontoauszugsdatei.")
     return rows
@@ -105,14 +110,19 @@ COLUMNS = {
     "iban": ["kontonummer/iban", "iban zahlungsbeteiligter", "iban", "account number", "partner iban"],
     "purpose": ["verwendungszweck", "payment reference", "zweck", "buchungstext", "beschreibung", "description"],
     "currency": ["waehrung", "währung", "currency"],
+    "marker": ["soll/haben", "s/h", "soll/haben-kennzeichen", "soll-/haben-kennzeichen"],
+    "status": ["info", "status", "umsatzstatus"],
+    "account": ["auftragskonto", "iban auftragskonto", "eigene iban"],
 }
+CURRENCY_NAMES = {"€": "EUR", "EURO": "EUR"}
+MARKERS = {"S": -1, "SOLL": -1, "D": -1, "H": 1, "HABEN": 1, "C": 1}
 DATE_FORMATS = ("%d.%m.%Y", "%d.%m.%y", "%Y-%m-%d", "%d/%m/%Y")
 
 
 def _decode(data: bytes) -> str:
     for encoding in ("utf-8-sig", "cp1252"):
         try:
-            return data.decode(encoding)
+            return data.decode(encoding).replace("\x00", "")  # PostgreSQL cannot store NUL
         except UnicodeDecodeError:
             continue
     raise StatementError("Unbekannte Zeichenkodierung.")
@@ -129,6 +139,8 @@ def parse_amount(value: str) -> Decimal:
         value = value.replace(".", "").replace(",", ".") if german else value.replace(",", "")
     elif "," in value:
         value = value.replace(",", ".")
+    elif re.fullmatch(r"[1-9]\d{0,2}(\.\d{3})+", value):
+        value = value.replace(".", "")  # 1.500: German thousands without cents
     try:
         amount = Decimal(value)
     except InvalidOperation as exc:
@@ -180,18 +192,29 @@ def parse_csv(data: bytes) -> list[Row]:
     for record in records[start + 1 : start + 1 + MAX_ROWS]:
         if not cell(record, "date"):
             continue  # empty lines and footers
+        status = cell(record, "status").lower()
+        if "vorgemerkt" in status or "pending" in status:
+            continue
         if columns["amount"] is not None:
             amount = parse_amount(cell(record, "amount"))
         else:
             amount = parse_amount(cell(record, "credit")) - abs(parse_amount(cell(record, "debit")))
+        if columns["marker"] is not None:
+            marker = cell(record, "marker").upper()
+            if marker not in MARKERS:
+                raise StatementError(f"Soll/Haben-Kennzeichen nicht lesbar: {marker[:10]!r}")
+            amount = abs(amount) * MARKERS[marker]
         rows.append(
             Row(
                 booked_on=parse_date(cell(record, "date")),
                 amount=amount,
-                currency=(cell(record, "currency") or "EUR")[:3].upper(),
+                currency=CURRENCY_NAMES.get(cell(record, "currency").upper(), cell(record, "currency") or "EUR")[
+                    :3
+                ].upper(),
                 counterparty=cell(record, "counterparty")[:200],
                 iban=cell(record, "iban").replace(" ", "")[:34],
                 purpose=cell(record, "purpose")[:500],
+                account=_iban_in(cell(record, "account")),
             )
         )
     return rows
@@ -240,6 +263,7 @@ def parse_mt940(data: bytes) -> list[Row]:
         raise StatementError("Keine MT940-Kontoauszugsdatei.")
     rows: list[Row] = []
     currency = "EUR"
+    account = ""
     pending: dict | None = None
 
     def flush():
@@ -247,7 +271,9 @@ def parse_mt940(data: bytes) -> list[Row]:
             rows.append(Row(**pending))
 
     for tag, value in fields:
-        if tag in ("60F", "60M"):
+        if tag == "25":
+            account = _iban_in(value)
+        elif tag in ("60F", "60M"):
             currency = value[7:10] if len(value) >= 10 and value[7:10].isalpha() else currency
         elif tag == "61":
             flush()
@@ -265,7 +291,7 @@ def parse_mt940(data: bytes) -> list[Row]:
             amount = parse_amount(raw)
             negative = mark in ("D", "RC")  # RC: reversal of a credit
             pending = {"booked_on": booked_on, "amount": -amount if negative else amount, "currency": currency,
-                       "counterparty": "", "iban": "", "purpose": ""}  # fmt: skip
+                       "counterparty": "", "iban": "", "purpose": "", "account": account}  # fmt: skip
         elif tag == "86" and pending is not None:
             name, iban, purpose = _mt940_details(value)
             pending |= {"counterparty": name[:200], "iban": iban[:34], "purpose": purpose[:500]}
@@ -275,6 +301,11 @@ def parse_mt940(data: bytes) -> list[Row]:
 
 _IBAN = re.compile(r"[A-Z]{2}\d{2}[A-Z0-9]{10,30}")
 OWN_ACCOUNT_COLUMNS = ["auftragskonto", "iban auftragskonto", "eigene iban", "konto", "kontonummer", "account"]
+
+
+def _iban_in(value: str) -> str:
+    match = _IBAN.search(value.replace(" ", "").upper())
+    return match.group(0)[:34] if match else ""
 
 
 def own_account(data: bytes) -> str:
@@ -304,9 +335,7 @@ def own_account(data: bytes) -> str:
                     break
     except (etree.XMLSyntaxError, StatementError, csv.Error, ValueError):
         return ""
-    candidate = candidate.replace(" ", "").upper()
-    match = _IBAN.search(candidate)
-    return match.group(0)[:34] if match else ""
+    return _iban_in(candidate)
 
 
 def parse_statement(data: bytes) -> tuple[str, list[Row]]:

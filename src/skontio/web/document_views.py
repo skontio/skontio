@@ -106,6 +106,14 @@ def _locked() -> HttpResponse:
     return HttpResponse("Dieses Dokument ist festgeschrieben und kann nicht mehr geändert werden.", status=409)
 
 
+def _reload_for_review(request, doc: Document, response):
+    """The "Geprüft" button confirms what is on the screen. After a change in an AI draft the whole page has to
+    be loaded again: swapping only the lines would leave an old version, or confirm changes nobody saw."""
+    if is_htmx(request) and doc.ai_review_required and doc.ai_reviewed_at is None:
+        response["HX-Refresh"] = "true"
+    return response
+
+
 def _lines_context(request, doc: Document, line_form: LineForm | None = None, error: str = "") -> dict:
     lines = list(doc.lines.all())
     totals, totals_error = None, ""
@@ -478,7 +486,8 @@ def line_add(request, pk: int):
             error = str(exc)
     if added and not is_htmx(request):
         return redirect(f"/dokumente/{doc.pk}/")
-    return render(request, "web/documents/_lines.html", _lines_context(request, doc, form, error))
+    response = render(request, "web/documents/_lines.html", _lines_context(request, doc, form, error))
+    return _reload_for_review(request, doc, response) if added else response
 
 
 @company_view
@@ -514,7 +523,8 @@ def line_edit(request, pk: int, line_pk: int):
         error = "; ".join(e for errors in form.errors.values() for e in errors)
     if not is_htmx(request) and not error:
         return redirect(f"/dokumente/{doc.pk}/")
-    return render(request, "web/documents/_lines.html", _lines_context(request, doc, error=error))
+    response = render(request, "web/documents/_lines.html", _lines_context(request, doc, error=error))
+    return response if error else _reload_for_review(request, doc, response)
 
 
 @require_POST
@@ -525,7 +535,8 @@ def line_remove(request, pk: int, line_pk: int):
         return _locked()
     get_object_or_404(DocumentLine, pk=line_pk, document=doc).delete()
     if is_htmx(request):
-        return render(request, "web/documents/_lines.html", _lines_context(request, doc))
+        response = render(request, "web/documents/_lines.html", _lines_context(request, doc))
+        return _reload_for_review(request, doc, response)
     return redirect(f"/dokumente/{doc.pk}/")
 
 
@@ -761,7 +772,7 @@ def document_final(request, pk: int):
 @company_view
 def deduction_add(request, pk: int):
     doc = _document(request, pk)
-    partial = get_object_or_404(Document, pk=request.POST.get("partial", 0), company=request.company)
+    partial = get_object_or_404(Document, pk=db_id(request.POST.get("partial")), company=request.company)
     try:
         add_deduction(doc, partial)
     except (DocumentError, DocumentLocked) as exc:

@@ -1,3 +1,5 @@
+from urllib.parse import urlparse
+
 from django.contrib.auth import get_user_model
 from django.core.management.base import BaseCommand, CommandError
 from oauth2_provider.models import Application
@@ -16,7 +18,9 @@ class Command(BaseCommand):
 
     def handle(self, *args, name, redirect_uris, owner, **options):
         for uri in redirect_uris:
-            if not (uri.startswith("https://") or uri.startswith(("http://127.0.0.1", "http://localhost"))):
+            url = urlparse(uri)
+            loopback = url.scheme == "http" and url.hostname in ("127.0.0.1", "localhost", "::1") and not url.username
+            if not (url.scheme == "https" or loopback):
                 raise CommandError(f"Redirect-URI muss https sein (oder Loopback): {uri}")
         users = get_user_model().objects
         user = users.filter(username=owner).first() if owner else users.filter(is_staff=True).order_by("pk").first()

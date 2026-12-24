@@ -79,7 +79,7 @@ def dunning_send(request, pk: int):
             body=request.POST.get("body", ""),
             user=request.user,
         )
-    except MailError as exc:
+    except (MailError, DunningError) as exc:
         messages.error(request, str(exc))
     else:
         messages.success(request, f"{notice.title} {notice.number} versendet.")

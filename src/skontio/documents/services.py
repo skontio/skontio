@@ -567,6 +567,7 @@ def draft_fingerprint(document: Document) -> str:
         list(Document.objects.filter(pk=document.pk).values_list(*fields)),
         list(DocumentLine.objects.filter(document=document).order_by("position", "pk").values_list()),
         list(PrepaymentDeduction.objects.filter(document=document).order_by("pk").values_list()),
+        None if document.customer is None else _buyer_data(document.customer),
     ]
     return hashlib.sha256(repr(state).encode("utf-8", "replace")).hexdigest()
 
@@ -595,7 +596,7 @@ def validation_problems(document: Document) -> list[str]:
         problems.append("Das Dokument hat keine Positionen")
     if problem := _later_year_problem(document):
         problems.append(problem)
-    if document.doc_type == Type.PARTIAL_INVOICE and (problem := _overbilled_problem(document)):
+    if document.doc_type in INVOICE_TYPES and (problem := _overbilled_problem(document)):
         problems.append(problem)
     if document.doc_type == Type.FINAL_INVOICE:
         problems += _deduction_problems(document)
@@ -659,6 +660,9 @@ def _seal(
             raise DocumentError(problem)
         try:
             number = allocate_number(document.company, sequence, document.issue_date)
+            imported = Document.objects.filter(company=document.company).exclude(imported_from="")
+            while imported.filter(number=number).exists():  # e.g. RE-2026-0001 taken over from another program
+                number = allocate_number(document.company, sequence, document.issue_date)
         except NumberingError as exc:
             raise DocumentError(str(exc)) from exc
     document.number = number
@@ -704,6 +708,8 @@ def finalize(document: Document) -> Document:
         _require_draft(doc)
         if not doc.lines.exists():
             raise DocumentError("Ein Dokument ohne Positionen kann nicht festgeschrieben werden")
+        if doc.doc_type in INVOICE_TYPES and (root := _order_root(doc)) is not None:
+            Document.objects.select_for_update().get(pk=root.pk)  # parallel invoices must see each other
         _validate(doc)
         if doc.doc_type == Type.FINAL_INVOICE:
             # lock the deducted partial invoices: two final invoices must not deduct the same one
@@ -712,7 +718,7 @@ def finalize(document: Document) -> Document:
             if problems := _deduction_problems(doc):
                 raise DocumentError("; ".join(problems))
         if doc.doc_type in INVOICE_TYPES and doc.due_date is None:
-            doc.due_date = doc.issue_date + dt.timedelta(days=doc.customer.effective_payment_terms_days())  # BR-CO-25
+            doc.due_date = _later(doc.issue_date, doc.customer.effective_payment_terms_days())  # BR-CO-25
         regime = _regime(doc)
         lines, inputs = _line_inputs(doc, regime)
         totals = _calculate(doc, inputs)
@@ -754,7 +760,8 @@ def convert_quote_to_invoice(
     idempotency_key: str = "",
 ) -> Document:
     quote = _require_basis(quote)  # never trust stale objects
-    if partials := _billed_partials(quote):
+    root = quote.parent if quote.parent is not None and quote.parent.doc_type == Type.QUOTE else quote
+    if partials := [d for d in _standing_invoices(root) if d.doc_type == Type.PARTIAL_INVOICE]:
         raise DocumentError(
             f"Zu {quote.number} gibt es schon Abschlagsrechnungen ({', '.join(p.number for p in partials)}) – "
             "bitte eine Schlussrechnung erstellen, sie zieht diese ab"
@@ -888,23 +895,63 @@ def _is_cancelled(document: Document) -> bool:
     return document.children.filter(doc_type=Type.CANCELLATION).exists()
 
 
-def _billed_partials(quote: Document) -> list[Document]:
-    partials = Document.objects.filter(parent=quote, doc_type=Type.PARTIAL_INVOICE, status=Document.Status.FINALIZED)
-    return [p for p in partials if not _is_cancelled(p)]
+def _order_root(document: Document) -> Document | None:
+    """The quote (or the order confirmation without one) this document bills, following ``parent``."""
+    root, node = None, document.parent
+    while node is not None:
+        if node.doc_type in (Type.QUOTE, Type.ORDER_CONFIRMATION):
+            root = node
+        node = node.parent
+    return root
 
 
-def _overbilled_problem(partial: Document) -> str | None:
-    quote = partial.parent
-    if quote is None or quote.net_total is None:
+def _standing_invoices(root: Document) -> list[Document]:
+    """Finalized, not cancelled invoices of every kind that bill this quote."""
+    found, level = [], [root.pk]
+    while level:
+        documents = list(Document.objects.filter(parent_id__in=level).prefetch_related("deductions"))
+        level = [d.pk for d in documents]
+        found += [
+            d
+            for d in documents
+            if d.doc_type in INVOICE_TYPES and d.status == Document.Status.FINALIZED and not _is_cancelled(d)
+        ]
+    return found
+
+
+def _net_billed(document: Document) -> Decimal:
+    """What this invoice adds: its amount without what a Schlussrechnung deducts."""
+    return document.net_total - sum((d.net_amount for d in document.deductions.all()), Decimal(0))
+
+
+def _draft_net(document: Document) -> Decimal:
+    net = sum(
+        (money(line.quantity * line.unit_price * (1 - line.discount_percent / 100)) for line in document.lines.all()),
+        Decimal(0),
+    )
+    net = money(net * (1 - Decimal(document.document_discount_percent) / 100))
+    return net - sum((d.net_amount for d in document.deductions.all()), Decimal(0))
+
+
+def _overbilled_problem(document: Document) -> str | None:
+    """An order must not be billed twice. A single invoice may exceed its quote (extra work), but not together
+    with others; a partial invoice never."""
+    root = _order_root(document)
+    if root is None or root.net_total is None:
         return None
-    lines = partial.lines.all()
-    wanted = sum((line.quantity * line.unit_price * (1 - line.discount_percent / 100) for line in lines), Decimal(0))
-    billed = sum((p.net_total for p in _billed_partials(quote) if p.pk != partial.pk), Decimal(0))
-    if billed + wanted <= quote.net_total + Decimal("0.05"):  # cents from rounding thirds
+    others = [d for d in _standing_invoices(root) if d.pk != document.pk]
+    if document.doc_type == Type.FINAL_INVOICE:
+        deducted = set(document.deductions.values_list("source_id", flat=True))
+        if all(d.pk in deducted for d in others):
+            return None
+    elif not others and document.doc_type != Type.PARTIAL_INVOICE:
+        return None
+    total = sum((_net_billed(d) for d in others), Decimal(0)) + _draft_net(document)
+    if total <= root.net_total + Decimal("0.05"):  # cents from rounding thirds
         return None
     return (
-        f"Die Abschlagsrechnungen zu Angebot {quote.number} würden zusammen "
-        f"{(billed + wanted).quantize(CENT)} € netto ergeben, das Angebot lautet über {quote.net_total} €"
+        f"Die Rechnungen zu {root.number} würden zusammen {total.quantize(CENT)} € netto ergeben, "
+        f"beauftragt sind {root.net_total} €"
     )
 
 

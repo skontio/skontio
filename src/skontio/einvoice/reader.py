@@ -25,6 +25,7 @@ UBL = {
     "cbc": "urn:oasis:names:specification:ubl:schema:xsd:CommonBasicComponents-2",
 }
 MAX_XML_BYTES = 10 * 1024 * 1024
+MAX_AMOUNT = Decimal("1e10")
 CII_LINE_TOTAL = (
     "ram:SpecifiedLineTradeSettlement/ram:SpecifiedTradeSettlementLineMonetarySummation/ram:LineTotalAmount"
 )
@@ -101,16 +102,21 @@ def _text(node, path: str, ns: dict) -> str:
 
 def _decimal(value: str) -> Decimal | None:
     try:
-        return Decimal(value) if value else None
+        amount = Decimal(value) if value else None
     except InvalidOperation:
         return None
+    # "NaN", "Infinity" and "1e30" are valid Decimals but no amount any column can hold
+    if amount is None or not amount.is_finite() or abs(amount) >= MAX_AMOUNT:
+        return None
+    return amount.quantize(Decimal("0.000001")) if amount.as_tuple().exponent < -6 else amount
 
 
 def _date(value: str, fmt: str) -> dt.date | None:
     try:
-        return dt.datetime.strptime(value, fmt).date() if value else None
+        day = dt.datetime.strptime(value, fmt).date() if value else None
     except ValueError:
         return None
+    return day if day is None or day.year < 3000 else None  # retention adds years
 
 
 def _parse_cii(root, source: str, xml: bytes) -> ParsedInvoice:
