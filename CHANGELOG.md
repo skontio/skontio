@@ -1,8 +1,10 @@
 # Änderungen
 
-## Unveröffentlicht
+## 0.9.0 – 2026-12-24
 
-Eine neue Migration (`timetracking` 0002).
+Aufgaben je Kunde und viele Fehlerbehebungen nach gezielten Angriffstests, darunter sicherheitsrelevante – das
+Update wird allen empfohlen. Update per Image-Tag `0.9`; vier neue Migrationen (`timetracking` 0002, `recurring`
+0006 und 0007, `dunning` 0002), das automatische Backup vor dem Update greift.
 
 ### Neu
 
@@ -11,6 +13,44 @@ Eine neue Migration (`timetracking` 0002).
 - **MCP: Aufgaben und Zeiten** notieren, buchen und als Rechnungsentwurf übernehmen (neue Berechtigungen
   `time:read` und `time:write`; der Entwurf braucht zusätzlich `drafts:write`). Bestehende Verbindungen und Token
   haben die neuen Berechtigungen nicht und müssen neu verbunden bzw. neu angelegt werden.
+
+### Geändert – bitte lesen
+
+- **KI-Zugriff**: Zugangstoken gelten nur noch für Administratoren. OAuth verlangt PKCE mit S256. Wird ein
+  Refresh-Token zweimal benutzt, ist die Verbindung widerrufen und muss neu freigegeben werden.
+- **KI-Entwürfe**: Ändert die KI Kundendaten, müssen die Entwürfe des Kunden neu geprüft werden. Stammdaten von
+  Kunden mit automatischem Versand kann sie nicht ändern. Entwürfe aus Serien, die die KI angelegt oder geändert
+  hat, warten auf deine Prüfung, bis du die Serie in der Oberfläche gespeichert hast.
+- **Rolle „Nur Entwürfe“**: Der Assistent gibt ihr keine Bankdaten mehr und lässt sie keine Serien ändern.
+- **Abrechnung zum Angebot**: Mehrere Rechnungen dürfen zusammen nicht mehr ergeben als beauftragt (höchster Wert
+  aus Angebot und Auftragsbestätigungen). Gibt es Abschläge, folgt die Schlussrechnung.
+- **Festschreiben** mit einem Datum im nächsten Jahr geht erst in diesem Jahr, wenn der Nummernkreis jährlich neu
+  beginnt.
+- **Mahnwesen**: Eine Mahnung mit überholtem Betrag wird nicht versendet; Skontio bietet ein neues Schreiben an.
+- **Bank**: Vorgemerkte Umsätze werden nicht importiert, unbekannte Soll/Haben-Kennzeichen lehnen die Datei ab.
+  Eine aufgehobene Zuordnung wird zum ursprünglichen Zahltag zurückgebucht.
+
+### Nach dem Update prüfen
+
+- Serien, die aus einer Rechnung mit Gesamtrabatt entstanden sind, haben den Rabatt nicht übernommen und werden
+  nicht nachträglich geändert.
+- Kontoauszüge aus früheren Importen: Stand in der Datei nur eine Soll/Haben-Spalte oder waren Umsätze
+  vorgemerkt, können Ausgaben als Einnahmen oder offene Beträge als bezahlt gebucht sein.
+- Ersetzt die KI die Positionen einer Serie, gehen Lohnanteil, Gruppe und Bruttopreis der alten Positionen
+  verloren.
+
+### Behoben
+
+- **Sicherheit**: Die Sperre nach Fehlanmeldungen gilt für alle Prozesse und auch bei gleichzeitigen Versuchen.
+  IBANs werden vor der KI zuverlässiger maskiert, Bankdaten als fremder Text gekennzeichnet. Widerrufene Zugriffe
+  lassen sich nicht mehr mit offenen Codes einlösen, die Zustimmungsseite nicht überspringen.
+- **Wiederkehrende Rechnungen**: Rabatt, Gruppen, Bruttopreise und Lohnanteil bleiben erhalten, kein doppelter
+  Versand, fehlgeschlagener Versand wird wiederholt und gemeldet.
+- **Rechnungen**: kein doppeltes Abrechnen über Abschläge, Auftragsbestätigungen oder gleichzeitige Klicks;
+  Steuerkorrektur gibt abgerechnete Stunden nicht frei.
+- **Bank**: mehrere Konten, Währung, Tausenderpunkte, weitere CSV-Formate; kein doppeltes Buchen eines Umsatzes.
+- **Importe und Eingang**: Papierkram-Umzug (Reihenfolge, Jahresnummern, gleiche Zahlungen, defekte Dateien),
+  fehlerhafte E-Rechnungen und E-Mails im Belegpostfach führen nicht mehr zu Abstürzen oder verlorenen Belegen.
 
 ## 0.8.1 – 2026-12-23
 
