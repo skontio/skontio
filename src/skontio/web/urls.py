@@ -108,6 +108,7 @@ urlpatterns = [
     path("zeiten/", time_views.time_overview, name="time_overview"),
     path("zeiten/kunde/<int:pk>/", time_views.time_customer, name="time_customer"),
     path("zeiten/<int:pk>/", time_views.time_entry_change, name="time_entry_change"),
+    path("zeiten/aufgabe/<int:pk>/", time_views.task_delete, name="task_delete"),
     path("", views.dashboard, name="dashboard"),
     path("einrichtung/", views.setup, name="setup"),
     path("einrichtung/assistent/", onboarding_views.overview, name="onboarding"),

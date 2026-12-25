@@ -8,6 +8,7 @@ from decimal import Decimal
 from urllib.parse import urlencode
 
 from django.contrib import messages
+from django.db import transaction
 from django.db.models import Q
 from django.http import FileResponse, Http404, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
@@ -35,6 +36,7 @@ from skontio.documents.services import (
     create_final_invoice,
     create_order_confirmation,
     create_partial_invoice,
+    draft_fingerprint,
     eligible_partial_invoices,
     finalize,
     gross_check,
@@ -65,7 +67,7 @@ from skontio.web.forms import (
     SendForm,
 )
 from skontio.web.recurring_views import RecurringForm
-from skontio.web.support import company_view, full_access, is_htmx
+from skontio.web.support import company_view, db_id, full_access, is_htmx
 
 Type = Document.Type
 TYPE_FILTERS = {
@@ -102,6 +104,14 @@ def _document(request, pk: int) -> Document:
 
 def _locked() -> HttpResponse:
     return HttpResponse("Dieses Dokument ist festgeschrieben und kann nicht mehr geändert werden.", status=409)
+
+
+def _reload_for_review(request, doc: Document, response):
+    """The "Geprüft" button confirms what is on the screen. After a change in an AI draft the whole page has to
+    be loaded again: swapping only the lines would leave an old version, or confirm changes nobody saw."""
+    if is_htmx(request) and doc.ai_review_required and doc.ai_reviewed_at is None:
+        response["HX-Refresh"] = "true"
+    return response
 
 
 def _lines_context(request, doc: Document, line_form: LineForm | None = None, error: str = "") -> dict:
@@ -146,6 +156,7 @@ def _lines_context(request, doc: Document, line_form: LineForm | None = None, er
         else {}
     )
     return {
+        "version": draft_fingerprint(doc),
         **_attachment_context(doc),
         "doc": doc,
         "rows": rows,
@@ -260,7 +271,7 @@ def _finalized_context(doc: Document, **extra) -> dict:
         context["recurring_form"] = RecurringForm(
             initial={"name": doc.customer.name if doc.customer else "", "start_date": start}, auto_id="rec_%s"
         )
-    notices = list(doc.dunning_notices.order_by("level"))
+    notices = list(doc.dunning_notices.order_by("level", "pk"))
     context["dunning_notices"] = notices
     if notices:
         subject, body = dunning_mail(notices[-1])
@@ -331,8 +342,8 @@ def document_list(request):
     if end:
         documents = documents.filter(issue_date__lte=end)
     customer = request.GET.get("kunde", "")
-    if customer.isdigit():
-        documents = documents.filter(customer_id=int(customer))
+    if db_id(customer):
+        documents = documents.filter(customer_id=db_id(customer))
     state = request.GET.get("status", "")
     wanted = STATE_FILTERS.get(state)
     today = timezone.localdate()
@@ -356,7 +367,7 @@ def document_list(request):
     params = {
         k: v for k, v in {"typ": doc_type if doc_type in TYPE_FILTERS else "", "q": query,
                           "von": start.isoformat() if start else "", "bis": end.isoformat() if end else "",
-                          "kunde": customer if customer.isdigit() else "", "status": state if wanted else ""}.items()
+                          "kunde": customer if db_id(customer) else "", "status": state if wanted else ""}.items()
         if v
     }  # fmt: skip
     return render(
@@ -389,19 +400,23 @@ def document_state(doc: Document, today: dt.date) -> str:
 @company_view
 def document_new(request):
     customer = request.GET.get("kunde", "")
-    initial = {"doc_type": request.GET.get("typ", "invoice"), "customer": int(customer) if customer.isdigit() else None}
+    initial = {"doc_type": request.GET.get("typ", "invoice"), "customer": db_id(customer)}
     form = NewDocumentForm(request.POST or None, company=request.company, initial=initial)
     if request.method == "POST" and form.is_valid():
         data = form.cleaned_data
-        doc = create_draft(
-            request.company,
-            Type(data["doc_type"]),
-            data["customer"],
-            issue_date=data["issue_date"],
-            service_date=data["service_date"],
-            created_by=request.user,
-        )
-        return redirect(f"/dokumente/{doc.pk}/")
+        try:
+            doc = create_draft(
+                request.company,
+                Type(data["doc_type"]),
+                data["customer"],
+                issue_date=data["issue_date"],
+                service_date=data["service_date"],
+                created_by=request.user,
+            )
+        except DocumentError as exc:
+            form.add_error(None, str(exc))
+        else:
+            return redirect(f"/dokumente/{doc.pk}/")
     return render(request, "web/documents/new.html", {"form": form})
 
 
@@ -471,7 +486,8 @@ def line_add(request, pk: int):
             error = str(exc)
     if added and not is_htmx(request):
         return redirect(f"/dokumente/{doc.pk}/")
-    return render(request, "web/documents/_lines.html", _lines_context(request, doc, form, error))
+    response = render(request, "web/documents/_lines.html", _lines_context(request, doc, form, error))
+    return _reload_for_review(request, doc, response) if added else response
 
 
 @company_view
@@ -507,7 +523,8 @@ def line_edit(request, pk: int, line_pk: int):
         error = "; ".join(e for errors in form.errors.values() for e in errors)
     if not is_htmx(request) and not error:
         return redirect(f"/dokumente/{doc.pk}/")
-    return render(request, "web/documents/_lines.html", _lines_context(request, doc, error=error))
+    response = render(request, "web/documents/_lines.html", _lines_context(request, doc, error=error))
+    return response if error else _reload_for_review(request, doc, response)
 
 
 @require_POST
@@ -518,7 +535,8 @@ def line_remove(request, pk: int, line_pk: int):
         return _locked()
     get_object_or_404(DocumentLine, pk=line_pk, document=doc).delete()
     if is_htmx(request):
-        return render(request, "web/documents/_lines.html", _lines_context(request, doc))
+        response = render(request, "web/documents/_lines.html", _lines_context(request, doc))
+        return _reload_for_review(request, doc, response)
     return redirect(f"/dokumente/{doc.pk}/")
 
 
@@ -666,7 +684,12 @@ def document_send(request, pk: int):
 def document_review(request, pk: int):
     doc = _document(request, pk)
     try:
-        confirm_ai_review(doc, request.user)
+        with transaction.atomic():
+            doc = Document.objects.select_for_update().get(pk=doc.pk)
+            if request.POST.get("version") != draft_fingerprint(doc):
+                messages.error(request, "Der Entwurf wurde inzwischen geändert – bitte noch einmal prüfen.")
+            else:
+                confirm_ai_review(doc, request.user)
     except DocumentLocked:
         return _locked()
     return redirect(f"/dokumente/{doc.pk}/")
@@ -749,7 +772,7 @@ def document_final(request, pk: int):
 @company_view
 def deduction_add(request, pk: int):
     doc = _document(request, pk)
-    partial = get_object_or_404(Document, pk=request.POST.get("partial", 0), company=request.company)
+    partial = get_object_or_404(Document, pk=db_id(request.POST.get("partial")), company=request.company)
     try:
         add_deduction(doc, partial)
     except (DocumentError, DocumentLocked) as exc:

@@ -165,6 +165,14 @@ TEMPLATES = [
 
 DATABASES = {"default": database_from_url(os.environ.get("SKONTIO_DATABASE_URL", "sqlite:///skontio.sqlite3"))}
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
+# login and MCP rate limits must count across all web processes, not once per worker
+CACHES = {
+    "default": {
+        "BACKEND": "skontio.core.cache.CounterFileCache",
+        "LOCATION": str(DATA_DIR / "cache"),
+        "OPTIONS": {"MAX_ENTRIES": 10_000},
+    }
+}
 
 LANGUAGE_CODE = "de-de"
 TIME_ZONE = os.environ.get("SKONTIO_TIME_ZONE", "Europe/Berlin")
@@ -295,6 +303,8 @@ MCP_SCOPES = {
     "reports:read": "Auswertungen lesen",
     "recurring:read": "Wiederkehrende Rechnungen und Ausgaben lesen",
     "recurring:write": "Wiederkehrende Rechnungen und Ausgaben anlegen, ändern und pausieren",
+    "time:read": "Aufgaben und Zeiten lesen",
+    "time:write": "Aufgaben notieren und Zeiten buchen",
 }
 # MCP privacy and abuse limits (plan §7.3): private customers pseudonymised unless switched off
 MCP_PSEUDONYMISE_PERSONS = env_bool("SKONTIO_MCP_PSEUDONYMISE_PERSONS", True)
@@ -314,6 +324,8 @@ OAUTH2_PROVIDER = {
     "SCOPES": MCP_SCOPES,
     "DEFAULT_SCOPES": ["catalog:read"],
     "PKCE_REQUIRED": True,
+    "COMPLIANT_BCP_RFC9700_PKCE_METHOD": True,  # S256 only
+    "REFRESH_TOKEN_REUSE_PROTECTION": True,  # a token used twice ends the whole family
     "ACCESS_TOKEN_EXPIRE_SECONDS": 900,
     "REFRESH_TOKEN_EXPIRE_SECONDS": 30 * 24 * 3600,
     "ROTATE_REFRESH_TOKEN": True,

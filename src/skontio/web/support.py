@@ -22,6 +22,13 @@ DRAFTS_ONLY_MESSAGE = (
 )
 
 
+def db_id(raw) -> int | None:
+    """A primary key from user input: ASCII digits that fit the database, else None.
+    (``"²".isdigit()`` is true, but ``int("²")`` fails.)"""
+    text = str(raw or "")
+    return int(text) if text.isascii() and text.isdigit() and len(text) < 19 else None
+
+
 def full_access(view):
     """Finalizing, sending, cancelling and booking money – not for the role "nur Entwürfe"."""
 

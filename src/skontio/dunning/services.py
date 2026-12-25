@@ -69,12 +69,22 @@ def _state(invoice: Document, configured: list[DunningLevel], today: dt.date) ->
     amount = open_amount(invoice)
     if amount <= 0 or invoice.due_date is None or invoice.due_date >= today:
         return None
-    notices = sorted(invoice.dunning_notices.all(), key=lambda n: n.level)
+    notices = sorted(invoice.dunning_notices.all(), key=lambda n: (n.level, n.pk))
     last = notices[-1] if notices else None
     by_level = {level.level: level for level in configured}
     next_level = by_level.get(last.level + 1 if last else 1)
     due_on = None
-    if next_level is not None:
+    if (
+        last is not None
+        and last.sent_at is None
+        and amount != last.open_amount
+        and last.level in by_level
+        # a letter posted by hand looks unsent too: after its pay-by date go on, if there is a further level
+        and (today <= last.pay_by or next_level is None)
+    ):
+        # the amount changed before the letter went out: write it again, on the same level
+        next_level, due_on = by_level[last.level], last.pay_by
+    elif next_level is not None:
         start = last.issued_on if last else invoice.due_date
         due_on = start + dt.timedelta(days=next_level.days_after)
     return Candidate(invoice, amount, (today - invoice.due_date).days, next_level, due_on, last)
@@ -105,7 +115,8 @@ def render_notice_html(notice: DunningNotice) -> str:
     t = Lang(notice.language)
     snapshots = {s.role: s.data for s in invoice.party_snapshots.all()}
     seller, buyer = snapshots[PartySnapshot.Role.SELLER], snapshots[PartySnapshot.Role.BUYER]
-    previous = list(DunningNotice.objects.filter(invoice=invoice, level__lt=notice.level).order_by("level"))
+    earlier = DunningNotice.objects.filter(invoice=invoice, level__lt=notice.level).order_by("level", "pk")
+    previous = list({p.level: p for p in earlier}.values())  # a letter written again replaces the first one
     iban = seller.get("iban", "")
     girocode = ""
     if iban and invoice.currency == "EUR":
@@ -205,7 +216,17 @@ def default_mail(notice: DunningNotice) -> tuple[str, str]:
 
 def send_notice(notice: DunningNotice, *, to: list[str], subject: str, body: str, user=None):
     """E-mail the letter together with the invoice PDF; logged like any document mail."""
-    invoice = notice.invoice
+    invoice = Document.objects.get(pk=notice.invoice_id)  # paid or cancelled since the letter was made?
+    if invoice.children.filter(doc_type=Document.Type.CANCELLATION).exists():
+        raise DunningError(f"Rechnung {invoice.number} ist storniert – keine Mahnung versenden")
+    due = open_amount(invoice)
+    if due <= 0:
+        raise DunningError(f"Rechnung {invoice.number} ist bezahlt – keine Mahnung versenden")
+    if due != notice.open_amount:
+        raise DunningError(
+            f"Seit dem Schreiben hat sich der offene Betrag geändert ({notice.open_amount} € → {due} €) – "
+            "bitte ein neues Mahnschreiben erstellen"
+        )
     files = [(f"{notice.number}.pdf", load(notice.blob), "application/pdf")]
     pdf = invoice.renditions.filter(blob__mime="application/pdf").select_related("blob").first()
     if pdf:

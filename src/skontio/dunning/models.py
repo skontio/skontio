@@ -47,7 +47,6 @@ class DunningNotice(models.Model):
         ordering = ["-issued_on", "-pk"]
         constraints = [
             models.UniqueConstraint(fields=["company", "number"], name="uniq_dunning_number"),
-            models.UniqueConstraint(fields=["invoice", "level"], name="uniq_dunning_level_per_invoice"),
         ]
         verbose_name = "Mahnung"
         verbose_name_plural = "Mahnungen"

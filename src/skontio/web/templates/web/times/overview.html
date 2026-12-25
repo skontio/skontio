@@ -7,6 +7,19 @@
     <option value="">– wählen –</option>{% for c in customers %}<option value="{{ c.pk }}">{{ c.name }}</option>{% endfor %}</select></p>
   {% include "web/times/_entry_fields.html" %}
 </form>
+<form method="post" class="card form grid2">{% csrf_token %}
+  <p><label for="task-customer">Kunde</label><select id="task-customer" name="customer" required>
+    <option value="">– wählen –</option>{% for c in customers %}<option value="{{ c.pk }}">{{ c.name }}</option>{% endfor %}</select></p>
+  <p><label for="title">Neue Aufgabe</label><input id="title" type="text" name="title" maxlength="200" required></p>
+  <div class="full actions"><button type="submit" name="aktion" value="aufgabe">Aufgabe notieren</button></div>
+</form>
+{% if task_counts %}<h2>Offene Aufgaben</h2>
+<div class="table-scroll"><table class="list">
+  <thead><tr><th>Kunde</th><th class="num">Aufgaben</th></tr></thead>
+  <tbody>{% for customer, count in task_counts %}
+    <tr><td><a href="/zeiten/kunde/{{ customer.pk }}/">{{ customer.name }}</a></td><td class="num">{{ count }}</td></tr>
+  {% endfor %}</tbody>
+</table></div>{% endif %}
 <h2>Offen zum Abrechnen</h2>
 <div class="table-scroll"><table class="list">
   <thead><tr><th>Kunde</th><th class="num">Stunden</th><th class="num">Netto</th></tr></thead>

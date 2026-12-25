@@ -51,12 +51,19 @@ def _recurring() -> str:
 
     retried = retry_failed()
     today = timezone.localdate()
+    failures: list[str] = []
     drafts = [
-        draft for company in Company.objects.all() for draft in generate_due(company, today=today, auto_send=True)
+        draft
+        for company in Company.objects.all()
+        for draft in generate_due(company, today=today, auto_send=True, failures=failures)
     ]
     sent = Document.objects.exclude(status=Document.Status.DRAFT).filter(pk__in=[d.pk for d in drafts]).count()
     message = f"{len(drafts)} Rechnung(en) angelegt, davon {sent} automatisch festgeschrieben"
-    return f"{message}; {retried} erneut versucht" if retried else message
+    if retried:
+        message = f"{message}; {retried} erneut versucht"
+    if failures:
+        message = f"{message}; {len(failures)} Serie(n) nicht angelegt: {' | '.join(failures)}"
+    return message
 
 
 def parse_time(value: str) -> dt.time | None:

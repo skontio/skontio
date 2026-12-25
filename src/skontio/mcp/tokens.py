@@ -68,7 +68,8 @@ def authenticate_pat(raw: str) -> PersonalAccessToken | None:
         return None
     token = PersonalAccessToken.objects.select_related("user").filter(token_hash=_hash(raw)).first()
     now = timezone.now()
-    if token is None or token.revoked_at or token.expires_at <= now or not token.user.is_active:
+    user = None if token is None else token.user
+    if token is None or token.revoked_at or token.expires_at <= now or not (user.is_active and user.is_staff):
         return None
     if token.last_used_at is None or now - token.last_used_at > LAST_USED_RESOLUTION:
         PersonalAccessToken.objects.filter(pk=token.pk).update(last_used_at=now)

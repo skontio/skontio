@@ -16,6 +16,7 @@ from django.conf import settings
 from django.db import close_old_connections, transaction
 from django.utils import timezone
 
+from skontio.accounts.roles import drafts_only
 from skontio.assistant import providers
 from skontio.assistant.models import AssistantRun, LlmConfig
 from skontio.assistant.providers import ProviderError, ToolSpec, Turn
@@ -90,19 +91,34 @@ def system_prompt(today) -> str:
     )
 
 
+# marks a user of the role "Nur Entwürfe": tools behind pages that are closed to it are not offered
+DRAFTS_ONLY_MARK = "assistant:drafts-only"
+CLOSED_TO_DRAFTS = {"bank_open"}
+
+
 def tool_specs(scopes: frozenset[str]) -> list[ToolSpec]:
     specs = []
     for tool in available_tools(scopes):
+        if DRAFTS_ONLY_MARK in scopes and tool.name in CLOSED_TO_DRAFTS:
+            continue
         definition = tool.definition()
         specs.append(ToolSpec(definition["name"], definition["description"], definition["inputSchema"]))
     return specs
+
+
+def _scopes(user) -> frozenset[str]:
+    """The assistant may do what the pages let this role do, no more."""
+    scopes = frozenset(settings.MCP_SCOPES)
+    if user is None or not drafts_only(user):
+        return scopes
+    return scopes - {"recurring:write"} | {DRAFTS_ONLY_MARK}
 
 
 def _context(run: AssistantRun, provider_name: str) -> ToolContext:
     return ToolContext(
         company=run.company,
         user=run.user,
-        scopes=frozenset(settings.MCP_SCOPES),
+        scopes=_scopes(run.user),
         actor_kind=AuditEvent.ActorKind.ASSISTANT,
         client_id=f"assistant:{provider_name}",
         pseudonymise_persons=settings.MCP_PSEUDONYMISE_PERSONS and provider_name != "ollama",
@@ -133,7 +149,7 @@ def run_assistant(run: AssistantRun, provider=None) -> AssistantRun:
     run.status, run.provider = AssistantRun.Status.RUNNING, getattr(provider, "name", "")
     run.messages = run.messages or [{"role": "user", "content": run.prompt}]
     run.save(update_fields=["status", "provider", "messages"])
-    ctx, specs = _context(run, run.provider), tool_specs(frozenset(settings.MCP_SCOPES))
+    ctx, specs = _context(run, run.provider), tool_specs(_scopes(run.user))
     system, started = system_prompt(timezone.localdate()), time.monotonic()
     try:
         for _ in range(MAX_STEPS):

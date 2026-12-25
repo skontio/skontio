@@ -34,7 +34,7 @@ from skontio.expenses.models import Expense
 from skontio.payments.models import PaymentError
 from skontio.web.document_views import _iso_date
 from skontio.web.forms import normalise_iban
-from skontio.web.support import company_view, full_access
+from skontio.web.support import company_view, db_id, full_access
 
 CATEGORIES = dict(Expense.Category.choices)
 STATES = {"offen": "offen", "erledigt": "zugeordnet oder ignoriert", "alle": "alle"}
@@ -236,11 +236,11 @@ def bank_match(request, pk: int):
     tx = _transaction(request, pk)
     try:
         if invoice_pk := request.POST.get("invoice"):
-            invoice = get_object_or_404(Document, pk=invoice_pk, company=request.company)
+            invoice = get_object_or_404(Document, pk=db_id(invoice_pk), company=request.company)
             book_payment(tx, invoice, user=request.user)
             messages.success(request, f"Zahlung auf {invoice.number} gebucht.")
         elif expense_pk := request.POST.get("expense"):
-            expense = get_object_or_404(Expense, pk=expense_pk, company=request.company)
+            expense = get_object_or_404(Expense, pk=db_id(expense_pk), company=request.company)
             link_expense(tx, expense, user=request.user)
             messages.success(request, f"Ausgabe {expense.number} als bezahlt markiert.")
     except (BankingError, PaymentError) as exc:

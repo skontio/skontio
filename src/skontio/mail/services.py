@@ -141,6 +141,8 @@ def send_document(
 
     sender_domain = settings.DEFAULT_FROM_EMAIL.rsplit("@", 1)[-1].strip(">") or None
     message_id = make_msgid(domain=sender_domain)
+    if subject.strip().splitlines() != [subject.strip()][: bool(subject.strip())]:
+        raise MailError("Der Betreff darf keine Zeilenumbrüche enthalten")
     message = EmailMessage(
         subject=subject.strip(),
         body=body,

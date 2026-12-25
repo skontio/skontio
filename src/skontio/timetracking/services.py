@@ -14,7 +14,7 @@ from skontio.core.text import xml_safe
 from skontio.crm.services import CUSTOMER_ROLES
 from skontio.documents.models import Document
 from skontio.documents.services import add_line, create_draft
-from skontio.timetracking.models import TimeEntry, TimeSettings
+from skontio.timetracking.models import Task, TimeEntry, TimeSettings
 
 MAX_MINUTES = 24 * 60
 EARLIEST = dt.date(2000, 1, 1)
@@ -62,17 +62,41 @@ def hours(minutes: int) -> Decimal:
     return (Decimal(minutes) / 60).quantize(Decimal("0.0001"))
 
 
-def add_entry(company, customer, *, started_at, duration: str, description: str, tags: str = "", user=None):
+def _check_customer(company, customer) -> None:
     if customer.company_id != company.pk:
         raise TimeError("Der Kunde gehört nicht zu dieser Firma")
     if customer.role not in CUSTOMER_ROLES or customer.archived_at is not None:
-        raise TimeError("Zeit lässt sich nur auf aktive Kunden buchen")
+        raise TimeError("Zeiten und Aufgaben gibt es nur für aktive Kunden")
+
+
+def open_tasks(company):
+    return Task.objects.filter(company=company, entry__isnull=True)
+
+
+def add_task(company, customer, title: str, *, user=None) -> Task:
+    _check_customer(company, customer)
+    title = " ".join(xml_safe(title).split())[:200]
+    if not title:
+        raise TimeError("Bitte angeben, was zu tun ist")
+    return Task.objects.create(company=company, customer=customer, title=title, created_by=user)
+
+
+@transaction.atomic
+def add_entry(
+    company, customer, *, started_at, duration: str, description: str, tags: str = "", task_ids=(), user=None
+):
+    """``task_ids`` are the open tasks done in this time; with them the description may stay empty."""
+    _check_customer(company, customer)
     if not EARLIEST <= started_at.date() <= timezone.localdate() + dt.timedelta(days=366):
         raise TimeError("Bitte ein Datum ab 2000 und höchstens ein Jahr im Voraus angeben")
-    description = xml_safe(description).strip()[:300]
+    wanted = set(task_ids)
+    tasks = list(open_tasks(company).select_for_update().filter(customer=customer, pk__in=wanted))
+    if len(tasks) != len(wanted):
+        raise TimeError("Eine der Aufgaben ist nicht mehr offen – bitte die Seite neu laden")
+    description = xml_safe(description).strip()[:300] or ("Erledigte Aufgaben" if tasks else "")
     if not description:
         raise TimeError("Bitte angeben, was getan wurde")
-    return TimeEntry.objects.create(
+    entry = TimeEntry.objects.create(
         company=company,
         customer=customer,
         started_at=started_at,
@@ -81,6 +105,8 @@ def add_entry(company, customer, *, started_at, duration: str, description: str,
         tags=parse_tags(tags),
         created_by=user,
     )
+    Task.objects.filter(pk__in=[task.pk for task in tasks]).update(entry=entry)
+    return entry
 
 
 def open_entries(company):
@@ -88,7 +114,7 @@ def open_entries(company):
 
 
 @transaction.atomic
-def create_invoice(company, customer, entry_ids, *, user=None) -> Document:
+def create_invoice(company, customer, entry_ids, *, user=None, origin=Document.Origin.UI) -> Document:
     """One line per entry; the entries are locked so a double click cannot bill them twice."""
     rate = TimeSettings.objects.filter(company=company).first()
     if rate is None:
@@ -108,13 +134,14 @@ def create_invoice(company, customer, entry_ids, *, user=None) -> Document:
         customer,
         issue_date=timezone.localdate(),
         service_period=(days[0], days[-1]),
+        origin=origin,
         created_by=user,
     )
     for entry in entries:
         entry.line = add_line(
             draft,
             text=f"{timezone.localtime(entry.started_at):%d.%m.%Y %H:%M} · {entry.description}"[:300],
-            description=", ".join(entry.tags),
+            description=_line_description(entry),
             quantity=hours(billed_minutes(entry.minutes, rate.rounding_minutes)),
             unit_code="HUR",
             unit_price=rate.hourly_rate,
@@ -127,6 +154,14 @@ def create_invoice(company, customer, entry_ids, *, user=None) -> Document:
     return draft
 
 
+def _line_description(entry: TimeEntry) -> str:
+    """The tasks done, as a list on the invoice, followed by the tags."""
+    parts = [f"• {task.title}" for task in entry.tasks.all()]
+    if entry.tags:
+        parts.append(", ".join(entry.tags))
+    return "\n".join(parts)
+
+
 def releasable(entry: TimeEntry) -> bool:
     """Back to "open" – only while the invoice is a draft or after it was cancelled."""
     document = entry.document
@@ -134,7 +169,16 @@ def releasable(entry: TimeEntry) -> bool:
         return False
     if document.status == Document.Status.DRAFT:
         return True
+    return _cancelled(document) and not _charged_again(document)
+
+
+def _cancelled(document: Document) -> bool:
     return document.children.filter(doc_type=Document.Type.CANCELLATION, status=Document.Status.FINALIZED).exists()
+
+
+def _charged_again(document: Document) -> bool:
+    """A correction (``replaces``) carries the same hours; as long as one of them stands, they stay billed."""
+    return any(not _cancelled(r) or _charged_again(r) for r in document.replaced_by.all())
 
 
 def release(entry: TimeEntry) -> None:

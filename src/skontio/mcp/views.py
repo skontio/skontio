@@ -13,7 +13,7 @@ from django.http import HttpResponse, HttpResponseForbidden
 from django.shortcuts import get_object_or_404, redirect, render
 from django.utils import timezone
 from django.views.decorators.http import require_POST
-from oauth2_provider.models import AccessToken, Application, RefreshToken
+from oauth2_provider.models import AccessToken, Application, Grant, RefreshToken
 from oauth2_provider.views import AuthorizationView
 
 from skontio.audit.models import AuditEvent
@@ -31,6 +31,13 @@ class ConsentView(AuthorizationView):
         if request.user.is_authenticated and not request.user.is_staff:
             return HttpResponseForbidden("Nur Administratoren dürfen KI-Clients freigeben.")
         return super().dispatch(request, *args, **kwargs)
+
+    def get(self, request, *args, **kwargs):
+        # the client writes this URL: it must not be able to skip the consent page
+        if "approval_prompt" in request.GET:
+            request.GET = request.GET.copy()
+            del request.GET["approval_prompt"]
+        return super().get(request, *args, **kwargs)
 
     def get_context_data(self, **kwargs):
         context = super().get_context_data(**kwargs)
@@ -123,6 +130,7 @@ def ai_access_revoke(request, pk: int):
         for refresh in RefreshToken.objects.filter(application=application, revoked__isnull=True):
             refresh.revoke()  # also removes the linked access token
         AccessToken.objects.filter(application=application).delete()
+        Grant.objects.filter(application=application).delete()  # codes not yet redeemed
         record("mcp.revoke", actor=request.user, entity="oauth_application", entity_id=application.pk)
     messages.success(request, f"Zugriff für {application.name} widerrufen.")
     return redirect("ai_access")

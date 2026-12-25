@@ -11,16 +11,15 @@ import datetime as dt
 import hashlib
 import re
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 
 from django.db import transaction
 from django.db.models import Q
-from django.utils import timezone
 
 from skontio.audit.services import record
 from skontio.banking.models import BankAccount, BankRule, BankTransaction
-from skontio.banking.parsers import Row, StatementError, own_account, parse_statement
+from skontio.banking.parsers import Row, StatementError, currency_code, own_account, parse_statement
 from skontio.documents.models import INVOICE_TYPES, Document
 from skontio.expenses.models import Expense
 from skontio.expenses.services import update_expense
@@ -40,10 +39,25 @@ def _key(row: Row, occurrence: int) -> str:
     return hashlib.sha256(f"{raw}|{occurrence}".encode()).hexdigest()
 
 
-def account_for(company, data: bytes, account: BankAccount | None) -> BankAccount:
+def _drop_currency_suffix(company, iban: str) -> None:
+    """Up to 0.8.1 an MT940 ``:25:<IBAN>EUR`` made an account "<IBAN>EUR". It is the same account."""
+    for old in BankAccount.objects.filter(company=company, iban__in=[iban + c for c in ("EUR", "USD", "CHF", "GBP")]):
+        current = BankAccount.objects.filter(company=company, iban=iban).first()
+        if current is None:
+            old.iban = iban
+            old.save(update_fields=["iban"])
+        else:
+            BankTransaction.objects.filter(account=old).update(account=current)
+
+
+def account_for(company, data: bytes, account: BankAccount | None, own: str = "") -> BankAccount:
     """The own account a statement belongs to: the chosen one (must match the file's IBAN), the one
     with the file's IBAN (created if new), or – if the file names none – the only account there is."""
-    own = own_account(data)
+    own = own or own_account(data)
+    if own:
+        _drop_currency_suffix(company, own)
+        if account is not None:
+            account.refresh_from_db()
     if account is not None:
         if account.company_id != company.id:
             raise BankingError("Unbekanntes Konto.")
@@ -67,6 +81,78 @@ def account_for(company, data: bytes, account: BankAccount | None) -> BankAccoun
     raise BankingError("Die Datei nennt kein Konto – bitte beim Import das Konto auswählen.")
 
 
+def _identity(row: Row) -> tuple:
+    return (row.booked_on, row.amount, row.currency, row.counterparty, row.iban, row.purpose)
+
+
+class _KnownKeys:
+    """Which rows of a statement are stored already.
+
+    The key is made of the line and its repetition count, without the account. A line that is equal on another
+    account therefore gets the account mixed in. Imports of earlier versions counted over all accounts of a file,
+    stored everything on the first one and kept "€" as currency; those rows are recognised too.
+    """
+
+    def __init__(self, company, accounts: dict[str, BankAccount], rows: list[Row]):
+        self.existing: dict[str, set[tuple]] = {}
+        stored = BankTransaction.objects.filter(company=company)
+        for key, pk, iban in stored.values_list("import_key", "account_id", "account__iban"):
+            self.existing.setdefault(key, set()).add((pk, iban or ""))
+        # keys that each account of this file has itself
+        self.claimed: dict[int, set[str]] = {}
+        self.span: dict[int, tuple] = {}  # first and last booking day of each account in this file
+        per_account: Counter = Counter()
+        for row in rows:
+            target = accounts[row.account]
+            first, last = self.span.get(target.pk, (row.booked_on, row.booked_on))
+            self.span[target.pk] = (min(first, row.booked_on), max(last, row.booked_on))
+            per_account[row.account, _identity(row)] += 1
+            for variant in self._spellings(row):
+                self.claimed.setdefault(target.pk, set()).add(_key(variant, per_account[row.account, _identity(row)]))
+        self.per_account: Counter = Counter()
+        self.overall: Counter = Counter()
+
+    @staticmethod
+    def _spellings(row: Row) -> list[Row]:
+        return [row, replace(row, currency="€")] if row.currency == "EUR" else [row]
+
+    def add(self, key: str, account: BankAccount) -> None:
+        self.existing.setdefault(key, set()).add((account.pk, account.iban))
+
+    def _here(self, key: str, target: BankAccount) -> bool:
+        return any(
+            pk is None or pk == target.pk or bool(iban) != bool(target.iban) or (iban and iban == target.iban)
+            for pk, iban in self.existing.get(key, ())
+        )
+
+    def _misfiled(self, key: str, target: BankAccount, day) -> bool:
+        return any(
+            pk != target.pk
+            and pk in self.claimed
+            and self.span[pk][0] <= day <= self.span[pk][1]
+            and key not in self.claimed[pk]
+            for pk, _ in self.existing.get(key, ())
+        )
+
+    def new_key(self, row: Row, target: BankAccount) -> str | None:
+        """The key to store the row under, or None if it is known."""
+        self.per_account[row.account, _identity(row)] += 1
+        self.overall[_identity(row)] += 1
+        occurrence = self.per_account[row.account, _identity(row)]
+        other = target.iban or f"account:{target.pk}"
+        for variant in self._spellings(row):
+            key = _key(variant, occurrence)
+            # "account:<pk>": stored while the account had no IBAN yet
+            suffixed = (hashlib.sha256(f"{key}|{o}".encode()).hexdigest() for o in (other, f"account:{target.pk}"))
+            if self._here(key, target) or any(k in self.existing for k in suffixed):
+                return None
+            overall = _key(variant, self.overall[_identity(row)])
+            if any(self._misfiled(k, target, row.booked_on) for k in (key, overall)):
+                return None
+        key = _key(row, occurrence)
+        return hashlib.sha256(f"{key}|{other}".encode()).hexdigest() if key in self.existing else key
+
+
 def import_statement(company, data: bytes, *, user=None, account: BankAccount | None = None) -> tuple[int, int]:
     """Return (new, already known). Identical lines inside one file are kept apart by their count."""
     if len(data) > MAX_BYTES:
@@ -75,21 +161,21 @@ def import_statement(company, data: bytes, *, user=None, account: BankAccount | 
         source, rows = parse_statement(data)
     except StatementError as exc:
         raise BankingError(str(exc)) from exc
-    account = account_for(company, data, account)
-    seen: Counter = Counter()
     created = known = 0
     with transaction.atomic():
-        existing = set(BankTransaction.objects.filter(company=company).values_list("import_key", flat=True))
+        accounts = {own: account_for(company, data, account, own) for own in dict.fromkeys(r.account for r in rows)}
+        if not rows:
+            account_for(company, data, account)
+        known_keys = _KnownKeys(company, accounts, rows)
         for row in rows:
-            identity = (row.booked_on, row.amount, row.currency, row.counterparty, row.iban, row.purpose)
-            seen[identity] += 1
-            key = _key(row, seen[identity])
-            if key in existing:
+            target = accounts[row.account]
+            key = known_keys.new_key(row, target)
+            if key is None:
                 known += 1
                 continue
             BankTransaction.objects.create(
                 company=company,
-                account=account,
+                account=target,
                 booked_on=row.booked_on,
                 amount=row.amount,
                 currency=row.currency,
@@ -100,11 +186,11 @@ def import_statement(company, data: bytes, *, user=None, account: BankAccount | 
                 source=source,
                 imported_by=user,
             )
-            existing.add(key)
+            known_keys.add(key, target)
             created += 1
         record(
             "bank.import", actor=user, company=company,
-            data={"source": source, "new": created, "known": known, "account": account.pk},
+            data={"source": source, "new": created, "known": known, "accounts": [a.pk for a in accounts.values()]},
         )  # fmt: skip
     return created, known
 
@@ -133,6 +219,8 @@ def suggestions(tx: BankTransaction, limit: int = 3) -> list[Suggestion]:
             .select_related("customer")
         )
         for invoice in invoices:
+            if tx.currency and invoice.currency != currency_code(tx.currency):
+                continue
             due = open_amount(invoice)
             if due <= 0:
                 continue
@@ -156,12 +244,22 @@ def suggestions(tx: BankTransaction, limit: int = 3) -> list[Suggestion]:
     return [Suggestion(e, e.gross_amount, "Betrag passt, noch unbezahlt", 5) for e in expenses[:limit]]
 
 
+def _claim_open(tx: BankTransaction) -> None:
+    """Lock the transaction and look again: a second click or another request may have assigned it."""
+    fresh = BankTransaction.objects.select_for_update().get(pk=tx.pk)
+    if fresh.done:
+        raise BankingError("Dieser Umsatz ist bereits zugeordnet.")
+
+
 def book_payment(tx: BankTransaction, invoice: Document, *, user=None) -> Payment:
     if tx.done:
         raise BankingError("Dieser Umsatz ist bereits zugeordnet.")
     if tx.amount <= 0 or invoice.company_id != tx.company_id:
         raise BankingError("Nur Zahlungseingänge lassen sich einer Rechnung zuordnen.")
+    if tx.currency and currency_code(tx.currency) != invoice.currency:
+        raise BankingError(f"Der Umsatz ist in {tx.currency}, die Rechnung in {invoice.currency}.")
     with transaction.atomic():
+        _claim_open(tx)
         payment = record_payment(
             invoice,
             tx.amount,
@@ -244,14 +342,15 @@ def auto_match(company, *, transactions=None) -> int:
     )
     booked = 0
     for tx in open_tx.order_by("booked_on", "pk"):
-        numbered = [inv for inv in invoices if _number_in(inv.number, tx.purpose)]
+        same_currency = [inv for inv in invoices if inv.currency == currency_code(tx.currency or inv.currency)]
+        numbered = [inv for inv in same_currency if _number_in(inv.number, tx.purpose)]
         if numbered:  # the payer named an invoice: only that rule applies
             matches = [inv for inv in numbered if open_amount(inv) == tx.amount]
             target, rule = (matches[0], "number") if len(matches) == 1 else (None, "")
         else:
             oldest = _oldest_open_of_payer(company, normalise_iban(tx.iban)) if tx.iban else None
             target, rule = (oldest, "standing_order") if oldest and open_amount(oldest) == tx.amount else (None, "")
-        if target is None:
+        if target is None or target.currency != currency_code(tx.currency or target.currency):
             continue
         with transaction.atomic():
             book_payment(tx, target, user=None)
@@ -271,7 +370,8 @@ def unmatch(tx: BankTransaction, *, user=None) -> None:
         raise BankingError("Dieser Umsatz ist keiner Rechnung zugeordnet.")
     with transaction.atomic():
         payment = tx.payment
-        reverse_payment(payment, reason="Zuordnung des Bankumsatzes zurückgenommen", on=timezone.localdate(),
+        # dated like the booking it takes back, so that the income of that year is right again
+        reverse_payment(payment, reason="Zuordnung des Bankumsatzes zurückgenommen", on=payment.received_on,
                         created_by=user)  # fmt: skip
         tx.payment, tx.auto_matched = None, False
         tx.save(update_fields=["payment", "auto_matched"])
@@ -299,6 +399,7 @@ def link_expense(tx: BankTransaction, expense: Expense, *, user=None) -> Expense
     if tx.amount >= 0 or expense.company_id != tx.company_id:
         raise BankingError("Nur Abbuchungen lassen sich einer Ausgabe zuordnen.")
     with transaction.atomic():
+        _claim_open(tx)
         if expense.paid_on is None:
             update_expense(expense, user=user, paid_on=tx.booked_on)
         tx.expense = expense

@@ -127,6 +127,8 @@ def correct_invoice(
                 tax_treatment=TaxTreatment(line.tax_treatment),
                 discount_percent=line.discount_percent,
                 item=line.item,
+                labor_percent=line.labor_percent,
+                group=line.group,
             )
         record(
             "document.correction",

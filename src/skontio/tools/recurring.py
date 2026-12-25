@@ -22,6 +22,9 @@ from skontio.expenses.models import Expense, RecurringExpense
 from skontio.expenses.recurring import next_due
 from skontio.recurring.models import RecurringInvoice, RecurringLine
 from skontio.recurring.services import RecurringError, add_months, create_from_invoice, next_issue_date
+from skontio.tax.engine import TaxError, TaxTreatment, resolve
+from skontio.tax.gross import net_unit_price
+from skontio.taxstatus.services import TaxStatusError, regime_for
 from skontio.tools.customers import find_customer
 from skontio.tools.drafts import MAX_LINES, LineInput, _line_args
 from skontio.tools.inputs import CustomerNumber, DocumentNumber, Input, Name, Text
@@ -69,6 +72,18 @@ def _invoice_series(ctx, series_id: int) -> RecurringInvoice:
     return series
 
 
+def _billed_price(ctx, line: RecurringLine) -> Decimal:
+    """The net price an invoice of today would carry: a gross price follows the current tax rate."""
+    if line.gross_unit_price is None:
+        return line.unit_price
+    today = timezone.localdate()
+    try:
+        rate = resolve(TaxTreatment(line.tax_treatment), regime_for(ctx.company, today), today).rate
+    except (TaxError, TaxStatusError):
+        return line.unit_price
+    return net_unit_price(line.gross_unit_price, line.quantity, rate, line.discount_percent).unit_price
+
+
 def _invoice_view(series: RecurringInvoice, ctx) -> dict:
     lines = list(series.lines.all())
     return {
@@ -83,6 +98,7 @@ def _invoice_view(series: RecurringInvoice, ctx) -> dict:
         "active": series.active,
         "auto_send": series.auto_send,
         "periods_created": series.generated,
+        "document_discount_percent": number(series.document_discount_percent),
         "lines": [
             {
                 "text": untrusted(line.text),
@@ -91,13 +107,15 @@ def _invoice_view(series: RecurringInvoice, ctx) -> dict:
                 "unit_price": number(line.unit_price),
                 "tax_treatment": line.tax_treatment,
                 "discount_percent": number(line.discount_percent),
+                "gross_unit_price": None if line.gross_unit_price is None else number(line.gross_unit_price),
             }
             for line in lines
         ],
         "net_per_period": number(
-            sum((x.quantity * x.unit_price * (1 - x.discount_percent / 100) for x in lines), Decimal("0")).quantize(
-                Decimal("0.01")
-            )
+            (
+                sum((x.quantity * _billed_price(ctx, x) * (1 - x.discount_percent / 100) for x in lines), Decimal("0"))
+                * (1 - series.document_discount_percent / 100)
+            ).quantize(Decimal("0.01"))
         ),
     }
 
@@ -193,6 +211,8 @@ def recurring_invoice_create(ctx, args: InvoiceCreate) -> Out:
             )
         except RecurringError as exc:
             raise ToolError(str(exc)) from exc
+        series.ai_review_required = True
+        series.save(update_fields=["ai_review_required"])
     else:
         series = RecurringInvoice.objects.create(
             company=ctx.company,
@@ -205,6 +225,7 @@ def recurring_invoice_create(ctx, args: InvoiceCreate) -> Out:
             language=customer.language,
             intro_text=args.intro_text,
             closing_text=args.closing_text,
+            ai_review_required=True,
             created_by=ctx.user,
         )
         _series_lines(ctx, series, args.lines)
@@ -254,6 +275,8 @@ def recurring_invoice_update(ctx, args: InvoiceUpdate) -> Out:
     fixed = {"interval_months", "start_date", "in_advance"} & changes.keys()
     if fixed and series.generated:
         raise ToolError(f"{', '.join(sorted(fixed))} lässt sich nach dem ersten Zeitraum nicht mehr ändern")
+    if changes.keys() - {"active"}:
+        series.ai_review_required = True
     changes.pop("lines", None)
     if "interval_months" in changes:
         changes["interval"] = changes.pop("interval_months")

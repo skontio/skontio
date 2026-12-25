@@ -30,7 +30,8 @@ HEADER_MISMATCH, UNSUPPORTED_VERSION = -32020, -32022
 
 SERVER_INFO = {"name": "skontio", "title": "Skontio", "version": __version__}
 INSTRUCTIONS = (
-    "Skontio verwaltet Kunden, Leistungen, Angebote und Rechnungen eines deutschen Selbstständigen. "
+    "Skontio verwaltet Kunden, Leistungen, Angebote und Rechnungen eines deutschen Selbstständigen, "
+    "dazu je Kunde Aufgaben und erfasste Zeiten. "
     "Über diese Schnittstelle entstehen nur Entwürfe: Festschreiben, Versenden, Stornieren und Zahlungen "
     "erledigt der Mensch in Skontio (review_url). Steuern und Summen berechnet Skontio selbst – keine eigenen "
     "Summen mitsenden. Für jeden neuen Entwurf einen neuen idempotency_key (z. B. UUID) verwenden und bei "
@@ -123,7 +124,8 @@ def handle_message(raw: bytes, headers, ctx: ToolContext, *, insufficient_scope)
     """Process one POSTed JSON-RPC message. ``insufficient_scope(scope)`` builds the 403 step-up reply."""
     try:
         message = json.loads(raw or b"")
-    except (json.JSONDecodeError, UnicodeDecodeError):
+        json.dumps(message, ensure_ascii=False).encode()  # lone surrogates could be neither logged nor answered
+    except (ValueError, RecursionError):  # includes JSON and Unicode errors and numbers with too many digits
         return _error(None, PARSE_ERROR, "Parse error", 400)
     if not isinstance(message, dict):
         return _error(None, INVALID_REQUEST, "Genau eine JSON-RPC-Nachricht pro Anfrage (kein Batch)", 400)

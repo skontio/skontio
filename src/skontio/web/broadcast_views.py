@@ -17,7 +17,7 @@ from skontio.archive.services import load
 from skontio.mail import broadcasts
 from skontio.mail.models import Broadcast, BroadcastRecipient
 from skontio.mail.services import MailError, smtp_configured
-from skontio.web.support import company_view, full_access
+from skontio.web.support import company_view, db_id, full_access
 
 
 @company_view
@@ -59,7 +59,7 @@ def broadcast_edit(request, pk: int | None = None):
                 html=upload.read(broadcasts.MAX_HTML_BYTES + 1) if upload else None,
                 remove_html=request.POST.get("html_entfernen") == "1",
                 files=[(f.name, f.read()) for f in request.FILES.getlist("anhaenge")],
-                remove=[int(v) for v in request.POST.getlist("entfernen") if v.isdigit()],
+                remove=[i for v in request.POST.getlist("entfernen") if (i := db_id(v))],
             )
         except MailError as exc:
             messages.error(request, str(exc))

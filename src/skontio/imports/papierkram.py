@@ -17,6 +17,7 @@ import hashlib
 import io
 import re
 import zipfile
+import zlib
 from collections import Counter
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
@@ -83,6 +84,7 @@ class Report:
     errors: list[str] = field(default_factory=list)
     not_imported: dict[str, int] = field(default_factory=dict)
     numbering: list[str] = field(default_factory=list)
+    cancelled: dict[str, list[str]] = field(default_factory=dict)  # not imported, but their numbers are used
 
     @property
     def ok(self) -> bool:
@@ -103,30 +105,38 @@ def read_export(data: bytes) -> dict[str, list[dict[str, str]]]:
         archive = zipfile.ZipFile(io.BytesIO(data))
     except zipfile.BadZipFile as exc:
         raise PapierkramError("Das ist keine ZIP-Datei. Bitte den CSV-Export aus Papierkram hochladen.") from exc
-    tables: dict[str, list[dict[str, str]]] = {}
-    with archive:
-        for info in archive.infolist():
-            name = PurePosixPath(info.filename).name
-            if info.is_dir() or name not in SUPPORTED | set(NOT_SUPPORTED):
-                continue
-            if info.file_size > MAX_CSV_BYTES:
-                raise PapierkramError(f"{name} ist größer als 20 MB.")
-            with archive.open(info) as handle:
-                raw = handle.read(MAX_CSV_BYTES + 1)  # a lying header cannot unpack more than this
-            if len(raw) > MAX_CSV_BYTES:
-                raise PapierkramError(f"{name} ist größer als 20 MB.")
-            try:
-                text = raw.decode("utf-8-sig")
-            except UnicodeDecodeError:
-                text = raw.decode("cp1252", errors="replace")
-            rows = []
-            for row in csv.DictReader(io.StringIO(text.replace("\x00", "")), delimiter=";"):
-                if len(rows) >= MAX_ROWS:
-                    raise PapierkramError(f"{name} hat mehr als {MAX_ROWS} Zeilen.")
-                rows.append({(k or "").strip(): (v or "").strip() for k, v in row.items() if isinstance(k, str)})
-            tables[name] = rows
+    try:
+        with archive:
+            tables = _read_tables(archive)
+    except (zipfile.BadZipFile, zlib.error, csv.Error, RuntimeError, NotImplementedError, EOFError, OSError) as exc:
+        raise PapierkramError("Der Export lässt sich nicht lesen (beschädigt oder verschlüsselt).") from exc
     if "Kontakte.csv" not in tables and "Rechnungen.csv" not in tables:
         raise PapierkramError("Im ZIP fehlen Kontakte.csv und Rechnungen.csv – ist das ein CSV-Export aus Papierkram?")
+    return tables
+
+
+def _read_tables(archive: zipfile.ZipFile) -> dict[str, list[dict[str, str]]]:
+    tables: dict[str, list[dict[str, str]]] = {}
+    for info in archive.infolist():
+        name = PurePosixPath(info.filename).name
+        if info.is_dir() or name not in SUPPORTED | set(NOT_SUPPORTED):
+            continue
+        if info.file_size > MAX_CSV_BYTES:
+            raise PapierkramError(f"{name} ist größer als 20 MB.")
+        with archive.open(info) as handle:
+            raw = handle.read(MAX_CSV_BYTES + 1)  # a lying header cannot unpack more than this
+        if len(raw) > MAX_CSV_BYTES:
+            raise PapierkramError(f"{name} ist größer als 20 MB.")
+        try:
+            text = raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            text = raw.decode("cp1252", errors="replace")
+        rows = []
+        for row in csv.DictReader(io.StringIO(text.replace("\x00", "")), delimiter=";"):
+            if len(rows) >= MAX_ROWS:
+                raise PapierkramError(f"{name} hat mehr als {MAX_ROWS} Zeilen.")
+            rows.append({(k or "").strip(): (v or "").strip() for k, v in row.items() if isinstance(k, str)})
+        tables[name] = rows
     return tables
 
 
@@ -211,7 +221,8 @@ def import_papierkram(
 
 def _contacts(company, rows, report) -> dict[str, Customer]:
     by_number: dict[str, Customer] = {}
-    for line, row in enumerate(rows, start=2):
+    # numbered contacts first: a new number must not take one that a later line brings along
+    for line, row in sorted(enumerate(rows, start=2), key=lambda pair: not pair[1].get("Kunden-/Lieferantennr.")):
         number, name = row.get("Kunden-/Lieferantennr.", "")[:32], " ".join(row.get("Name", "").split())[:200]
         if not name:
             report.warnings.append(f"Kontakte.csv Zeile {line}: ohne Namen übersprungen")
@@ -245,14 +256,11 @@ def _contacts(company, rows, report) -> dict[str, Customer]:
             report.warnings.append(f"{name}: E-Mail „{email}“ ungültig – nicht übernommen")
             email = ""
         customer = create_customer(
-            company, name=name, kind=_kind(name), role=role, vat_id=vat_id, country=country,
+            company, name=name, number=number, kind=_kind(name), role=role, vat_id=vat_id, country=country,
             street=row.get("Straße (Post)", "")[:200], postcode=row.get("PLZ (Post)", "")[:20],
             city=row.get("Stadt (Post)", "")[:100], email=email[:254],
             phone=(row.get("Telefon", "") or row.get("Telefonnummer (Standardempfänger)", ""))[:40],
         )  # fmt: skip
-        if number:
-            customer.number = number
-            customer.save(update_fields=["number"])
         by_number[customer.number] = customer
         report.created["Kontakte"] += 1
         if customer.kind == Customer.Kind.PERSON:
@@ -316,6 +324,7 @@ def _documents(company, rows, doc_type, customers, items, report) -> dict[str, D
             report.warnings.append(f"{where}: Typ „{row.get('Typ')}“ wird nicht übernommen")
             continue
         if "storniert" in status:
+            report.cancelled.setdefault(doc_type, []).append(number)
             report.warnings.append(f"{where}: storniert – nicht übernommen")
             continue
         draft = status == "entwurf" or number.lower() in ("", "entwurf")
@@ -388,6 +397,7 @@ def _draft_marker(row) -> str:
 def _payments(rows, invoices, report, user) -> list[Payment]:
     created = []
     note = f"Übernommen aus {SOURCE}"
+    seen: Counter = Counter()  # two equal payments on one day are two payments
     for line, row in enumerate(rows, start=2):
         number = row.get("Rechnungsnummer", "")
         day, amount = _date(row.get("Datum", "")), _amount(row.get("Betrag", ""))
@@ -398,10 +408,12 @@ def _payments(rows, invoices, report, user) -> list[Payment]:
         if day is None or amount is None or amount <= 0:
             report.errors.append(f"Zahlungseingänge.csv Zeile {line}: Datum oder Betrag unklar")
             continue
-        existing = Payment.objects.filter(document=invoice, amount=amount, received_on=day, note=note).first()
-        if existing is not None:
+        seen[number, day, amount] += 1
+        same = Payment.objects.filter(document=invoice, amount=amount, received_on=day, note=note).order_by("pk")
+        existing = list(same[: seen[number, day, amount]])
+        if len(existing) == seen[number, day, amount]:
             report.skipped["Zahlungen"] += 1
-            created.append(existing)
+            created.append(existing[-1])
             continue
         try:
             created.append(record_payment(invoice, amount, day, note=note, created_by=user))
@@ -490,6 +502,7 @@ def _continue_numbering(company, report) -> None:
 
     for doc_type, label in ((Document.Type.INVOICE, "Rechnungen"), (Document.Type.QUOTE, "Angebote")):
         numbers = Document.objects.filter(company=company, doc_type=doc_type, imported_from=SOURCE)
-        advance(doc_type, list(numbers.values_list("number", flat=True)), label, set_pattern=True)
+        used = list(numbers.values_list("number", flat=True))
+        advance(doc_type, used + report.cancelled.get(doc_type, []), label, set_pattern=True)
     numbers = list(Customer.objects.filter(company=company).values_list("number", flat=True))
     advance(CUSTOMER_SEQUENCE, numbers, "Kunden", set_pattern=False)

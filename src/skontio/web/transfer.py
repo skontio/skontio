@@ -139,7 +139,9 @@ def parse_amount(value: str) -> Decimal | None:
     raw = value.replace("€", "").replace(" ", "").replace(" ", "")
     if not re.fullmatch(r"\d{1,10}([.,]\d{3})*([.,]\d{1,4})?", raw):
         return None
-    if "," in raw:
+    if "," in raw and raw.rfind(".") > raw.rfind(","):
+        raw = raw.replace(",", "")  # 1,234.50: English thousands
+    elif "," in raw:
         raw = raw.replace(".", "").replace(",", ".")
     elif raw.count(".") > 1 or re.search(r"\.\d{3}$", raw):
         raw = raw.replace(".", "")  # 1.234 or 1.234.567: German thousands

@@ -202,8 +202,9 @@ def test_ai_draft_review(app, company, customer, item):
         origin=Document.Origin.MCP,
     )
     add_line_from_item(doc, item, quantity=D("1"))
-    assert "KI-Entwurf" in app.get(f"/dokumente/{doc.pk}/").content.decode()
-    app.post(f"/dokumente/{doc.pk}/pruefen/")
+    page = app.get(f"/dokumente/{doc.pk}/")
+    assert "KI-Entwurf" in page.content.decode()
+    app.post(f"/dokumente/{doc.pk}/pruefen/", {"version": page.context["version"]})
     doc.refresh_from_db()
     assert doc.ai_reviewed_at is not None
 
